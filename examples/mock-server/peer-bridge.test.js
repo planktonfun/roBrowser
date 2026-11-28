@@ -105,3 +105,19 @@ test('iframe PeerJS socket converts parent buffers to its own realm and handles 
 	callbacks.close(); assert.equal(closed, true);
 	socket.close(); assert.equal(didClose, true);
 });
+
+test('PeerJS binary serializer accepts packets originating in another iframe realm', () => {
+	const { pack, unpack } = require('peerjs-js-binarypack');
+	const outbound = [];
+	const gateway = createClientGateway(message => outbound.push(message));
+	const channel = gateway.open(6900, { complete() {}, message() {}, close() {} });
+	gateway.receive({ type: 'open', id: 1 });
+	const foreign = vm.runInNewContext('new Uint8Array([9, 1, 2, 3, 8]).subarray(1, 4)');
+	channel.send(foreign);
+	const envelope = outbound[1];
+	assert.equal(envelope.data instanceof ArrayBuffer, true);
+	foreign[0] = 7;
+	const decoded = unpack(pack(envelope));
+	assert.deepEqual([...new Uint8Array(decoded.data)], [1, 2, 3]);
+	gateway.close();
+});

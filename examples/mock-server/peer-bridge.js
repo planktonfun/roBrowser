@@ -12,8 +12,10 @@ function bytesOf(value) {
 	throw new Error('Expected binary packet');
 }
 function arrayBuffer(value) {
-	const bytes = bytesOf(value);
-	return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+	// ArrayBuffer.slice preserves the source realm. Packets from the game
+	// iframe must be copied into the host page's realm: PeerJS's binary
+	// serializer checks `instanceof ArrayBuffer` in that realm.
+	return new Uint8Array(bytesOf(value)).buffer;
 }
 
 function createHostLink(send) {

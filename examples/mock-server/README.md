@@ -17,9 +17,12 @@ server and does not persist character state to disk.
 The first browser to claim the room ID hosts the mock; later browsers connect to
 it. Keep the host tab open. If it leaves, clients disconnect and must reload;
 there is no host migration or durable storage. Each connection has an isolated
-mock account and map simulation: players **do not yet see or interact with one
-another**, even when connected to the same host. A host can inspect or modify
-all game data, so this is not suitable for untrusted play.
+mock account. Players on the same map can see each other, move, sit, chat, and
+see basic attack, skill, pickup, death and revival animations. Movement and
+presence are sent by the elected host; players on different maps are hidden.
+Monsters, loot and combat state are still simulated separately for each player;
+this is not shared combat or a fully synchronized world. A host can inspect or
+modify all game data, so this is not suitable for untrusted play.
 
 PeerJS uses its public PeerServer for signaling (including a signaling
 WebSocket); game packet traffic uses WebRTC data channels. Internet access and
@@ -82,7 +85,7 @@ Click the Potion Merchant to buy red potions for 50 zeny or sell them for 25
 zeny each; characters start with 500 zeny. Money and upgrades remain in memory
 while the PeerJS connection remains open, as does the potion inventory.
 Travel keeps your HP, SP, inventory and shortcuts for the current connection, but clears ground drops. Two simulated
-novice players walk back and forth; they are local decorative bots, not shared
+novice players walk back and forth; they are decorative bots, not shared
 players and do not fight or chat. The mock does not validate map terrain for
 its actors.
 

@@ -2,6 +2,8 @@
 
 const { Peer } = require('peerjs');
 const { createHostLink, createClientGateway } = require('./peer-bridge');
+const { createWorld } = require('./peer-world');
+const world = createWorld();
 
 const status = document.getElementById('peer-status');
 const roomParam = new URLSearchParams(window.location.search).get('room') || 'default';
@@ -49,7 +51,7 @@ function startGame() {
 function acceptConnection(conn) {
 	let link;
 	conn.on('open', () => {
-		link = createHostLink(message => { if (conn.open) conn.send(message); });
+		link = createHostLink(message => { if (conn.open) conn.send(message); }, world);
 		links.add(link);
 		conn.on('data', message => link.receive(message));
 	});
@@ -65,7 +67,7 @@ function startHost(hostPeer) {
 	// client socket's callback initialization and preserve message ordering.
 	let localHost;
 	gateway = createClientGateway(message => setTimeout(() => localHost.receive(message), 0));
-	localHost = createHostLink(message => setTimeout(() => gateway.receive(message), 0));
+	localHost = createHostLink(message => setTimeout(() => gateway.receive(message), 0), world);
 	links.add(localHost);
 	startGame();
 }

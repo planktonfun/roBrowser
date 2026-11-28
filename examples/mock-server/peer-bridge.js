@@ -1,8 +1,9 @@
 'use strict';
 
 // Multiplex the three RO protocol streams over one reliable PeerJS channel.
-// A host and each remote client have separate mock accounts and map sessions.
+// Each link has its own account; the elected host shares player presence.
 const core = require('./core');
+const { createWorld } = require('./peer-world');
 const ROLES = { 6900: 'login', 6121: 'character', 5121: 'map' };
 const MAX_PACKET = 64 * 1024;
 
@@ -18,8 +19,10 @@ function arrayBuffer(value) {
 	return new Uint8Array(bytesOf(value)).buffer;
 }
 
-function createHostLink(send) {
+function createHostLink(send, world = createWorld()) {
 	const account = core.createMockAccount();
+	const worldId = world.allocate();
+	account.characters[0].name = 'Novice ' + (worldId - 5_999_999);
 	const sockets = new Map();
 	let closed = false;
 	function receive(message) {
@@ -36,7 +39,7 @@ function createHostLink(send) {
 				close: () => closeSocket(id, true)
 			};
 			sockets.set(id, socket);
-			core.openSession(socket, ROLES[message.port], account);
+			core.openSession(socket, ROLES[message.port], account, world, worldId);
 			send({ type: 'open', id });
 		}
 		else if (message.type === 'data') {

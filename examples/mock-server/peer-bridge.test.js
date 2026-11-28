@@ -4,9 +4,9 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { createHostLink, createClientGateway } = require('./peer-bridge');
 
-function pair() {
+function pair(world) {
 	const toHost = [], toClient = [];
-	const host = createHostLink(message => toClient.push(message));
+	const host = createHostLink(message => toClient.push(message), world);
 	const gateway = createClientGateway(message => toHost.push(message));
 	function flush() {
 		while (toHost.length || toClient.length) {
@@ -120,4 +120,66 @@ test('PeerJS binary serializer accepts packets originating in another iframe rea
 	const decoded = unpack(pack(envelope));
 	assert.deepEqual([...new Uint8Array(decoded.data)], [1, 2, 3]);
 	gateway.close();
+});
+
+test('shared host synchronizes player presence, movement, chat and map transitions', () => {
+	const { createWorld } = require('./peer-world');
+	const { packMove } = require('./core');
+	const world = createWorld();
+	const one = pair(world), two = pair(world), three = pair(world);
+	const a = connect(one, 5121), b = connect(two, 5121), c = connect(three, 5121);
+	function enter(link, player) {
+		const data = Buffer.alloc(19); data.writeUInt16LE(0x22d); data.writeUInt32LE(2000002, 6);
+		player.socket.send(data); link.flush();
+		player.socket.send(Buffer.from([0x7d, 0])); link.flush();
+	}
+	enter(one, a);
+	enter(two, b); one.flush();
+	const spawnB = a.received.at(-1), spawnA = b.received.at(-1);
+	assert.equal(spawnB.readUInt16LE(0), 0x78);
+	assert.equal(spawnA.readUInt16LE(0), 0x78);
+	const bId = spawnB.readUInt32LE(3), aId = spawnA.readUInt32LE(3);
+	assert.notEqual(aId, bId);
+	assert.deepEqual([...spawnA.subarray(47, 50)], [...require('./core').acceptMapEntry([150, 150]).subarray(6, 9)]);
+	assert.notDeepEqual([...spawnB.subarray(47, 50)], [...spawnA.subarray(47, 50)]);
+	const name = Buffer.alloc(6); name.writeUInt16LE(0x96a); name.writeUInt32LE(bId, 2);
+	a.socket.send(name); one.flush();
+	assert.equal(a.received.at(-1).readUInt16LE(0), 0x95);
+	assert.match(a.received.at(-1).subarray(6).toString('ascii'), /^Novice 2/);
+	const move = Buffer.alloc(5); move.writeUInt16LE(0x437); packMove(move, 2, 152, 150);
+	b.socket.send(move); two.flush(); one.flush();
+	assert.equal(a.received.at(-1).readUInt16LE(0), 0x86);
+	assert.equal(a.received.at(-1).readUInt32LE(2), bId);
+	const text = Buffer.from('Novice 2 : Hello\0');
+	const chat = Buffer.alloc(4 + text.length); chat.writeUInt16LE(0xf3); chat.writeUInt16LE(chat.length, 2); text.copy(chat, 4);
+	b.socket.send(chat); two.flush(); one.flush();
+	assert.equal(a.received.at(-1).readUInt16LE(0), 0x8d);
+	assert.equal(a.received.at(-1).readUInt32LE(4), bId);
+	assert.match(a.received.at(-1).subarray(8).toString('ascii'), /Hello/);
+	const sit = Buffer.alloc(7); sit.writeUInt16LE(0x369); sit[6] = 2;
+	b.socket.send(sit); two.flush(); one.flush();
+	assert.equal(a.received.at(-1).readUInt16LE(0), 0x8a);
+	assert.equal(a.received.at(-1)[26], 2);
+	// Third peer joins after movement/sit and receives the current snapshot.
+	enter(three, c); one.flush(); two.flush();
+	const lastSpawns = c.received.slice(-2);
+	assert.deepEqual(lastSpawns.map(p => p.readUInt32LE(3)), [aId, bId]);
+	assert.equal(lastSpawns[1][52], 2);
+	const travel = Buffer.alloc(7); travel.writeUInt16LE(0x90); travel.writeUInt32LE(5000002, 2);
+	b.socket.send(travel); two.flush(); one.flush(); three.flush();
+	assert.equal(a.received.at(-1).readUInt16LE(0), 0x80);
+	assert.equal(a.received.at(-1).readUInt32LE(2), bId);
+	assert.equal(a.received.at(-1)[6], 2);
+	b.socket.send(Buffer.from([0x7d,0])); two.flush(); one.flush();
+	const before = a.received.length;
+	b.socket.send(chat); two.flush(); one.flush();
+	assert.equal(a.received.length, before); // other map receives no chat
+	b.socket.send(travel); two.flush();
+	b.socket.send(Buffer.from([0x7d,0])); two.flush(); one.flush(); three.flush();
+	assert.equal(a.received.at(-1).readUInt16LE(0), 0x78);
+	assert.equal(a.received.at(-1).readUInt32LE(3), bId);
+	b.socket.close(); two.flush(); one.flush();
+	assert.equal(a.received.at(-1).readUInt16LE(0), 0x80);
+	one.host.close(); two.host.close(); three.host.close();
+	one.gateway.close(); two.gateway.close(); three.gateway.close();
 });

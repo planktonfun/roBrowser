@@ -57,6 +57,11 @@ define(['./SkillConst'], function( SK )
 		groundEffectId: 141
 	};
 
+	// Use the existing ground effect as a visible fallback for warp portals.
+	SkillEffect[SK.AL_WARP] = {
+		groundEffectId: 141
+	};
+
 	SkillEffect[SK.AL_CRUCIS] = {
 		effectId: 40
 	};

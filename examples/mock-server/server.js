@@ -10,6 +10,10 @@ const MAPS = { 'prontera.gat': [150, 150], 'payon.gat': [156, 191] };
 const GUIDE_ID = 5_000_001;
 const TRAVEL_ID = 5_000_002;
 const BOT_IDS = [5_000_003, 5_000_004];
+const SHOP_ID = 5_000_005;
+const PORTAL_ID = 5_000_006;
+const BUY_PRICE = 50;
+const SELL_PRICE = 25;
 const ACCOUNT_ID = 2_000_001;
 const CHARACTER_ID = 2_000_002;
 const AUTH_CODE = 12_345;
@@ -144,6 +148,11 @@ function packetLength(role, id, data, offset) {
 			case 0x0090: return 7;
 			case 0x0146: return 6;
 			case 0x0202: return 5;
+			case 0x00ba: return 2;
+			case 0x00bb: return 5;
+			case 0x00c5: return 7;
+			case 0x00c8:
+			case 0x00c9: return data.length - offset >= 4 ? data.readUInt16LE(offset + 2) : 0;
 			case 0x07e4: return 6;
 			case 0x0439: return 8;
 			case 0x083c: return 10;
@@ -202,6 +211,9 @@ function handlePacket(webSocket, session, id, packet) {
 		if (id === 0x022d) {
 				const character = session.account.characters.find(entry => entry.id === packet.readUInt32LE(6));
 				session.progress = getProgress(character || session);
+				session.potionCount = session.progress.potionCount;
+				session.playerHP = maxHP(session);
+				session.playerSP = maxSP(session);
 				session.groundItems = new Map();
 				const aid = Buffer.alloc(4);
 				aid.writeUInt32LE(PLAYER_GID);
@@ -211,12 +223,16 @@ function handlePacket(webSocket, session, id, packet) {
 			else if (id === 0x007d) {
 				webSocket.send(Buffer.concat([
 					statusChange(5, session.playerHP),
-					statusChange(6, MAX_PLAYER_HP),
+					statusChange(6, maxHP(session)),
 					statusChange(7, session.playerSP),
-					statusChange(8, MAX_PLAYER_SP),
+					statusChange(8, maxSP(session)),
 					...progressPackets(session.progress || (session.progress = getProgress(session))),
+					statusChange(9, session.progress.statusPoints),
+					statusPacket(session),
+					statusChange(12, session.progress.skillPoints),
+					statusChange(20, session.progress.zeny),
 					potionInventory(session.potionCount),
-					skillList(),
+					skillList(session),
 					shortcutList(session.shortcuts),
 					...spawnDemoActors(session),
 					...spawnMonsters(session)
@@ -242,6 +258,8 @@ function handlePacket(webSocket, session, id, packet) {
 					session.moveTimer = null;
 					if (webSocket.readyState === 1) {
 						webSocket.send(stopMove(PLAYER_GID, session.position));
+						const portal = session.demoActors && session.demoActors.get(PORTAL_ID);
+						if (portal && portal.position[0] === session.position[0] && portal.position[1] === session.position[1]) travelMap(webSocket, session);
 					}
 				}, Math.max(150, distance * 150));
 				session.moveTimer.unref();
@@ -259,6 +277,18 @@ function handlePacket(webSocket, session, id, packet) {
 					}
 				}
 			}
+			else if (id === 0x00ba) {
+				webSocket.send(statusPacket(session));
+			}
+			else if (id === 0x00bb) {
+				upgradeStat(webSocket, session, packet);
+			}
+			else if (id === 0x00c5) {
+				selectShop(webSocket, session, packet);
+			}
+			else if (id === 0x00c8 || id === 0x00c9) {
+				shopTransaction(webSocket, session, id, packet);
+			}
 			else if (id === 0x0090) {
 				contactNpc(webSocket, session, packet.readUInt32LE(2));
 			}
@@ -275,7 +305,7 @@ function handlePacket(webSocket, session, id, packet) {
 				webSocket.send(skillFailure(packet.readUInt16LE(4)));
 			}
 			else if (id === 0x0112) {
-				webSocket.send(skillFailure(packet.readUInt16LE(2)));
+				upgradeSkill(webSocket, session, packet.readUInt16LE(2));
 			}
 			else if (id === 0x02ba) {
 				const index = packet.readUInt16LE(2);
@@ -354,7 +384,7 @@ function characterRecord(data) {
 	let offset = 0;
 	character.writeUInt32LE(data.id, offset); offset += 4;
 	character.writeUInt32LE(getProgress(data).baseExp, offset); offset += 4; // experience
-	character.writeUInt32LE(0, offset); offset += 4; // zeny
+	character.writeUInt32LE(getProgress(data).zeny, offset); offset += 4; // zeny
 	character.writeUInt32LE(getProgress(data).jobExp, offset); offset += 4; // job experience
 	character.writeUInt32LE(getProgress(data).jobLevel, offset); offset += 4; // job level
 	character.writeUInt32LE(0, offset); offset += 4; // body state
@@ -362,17 +392,17 @@ function characterRecord(data) {
 	character.writeUInt32LE(0, offset); offset += 4; // effect state
 	character.writeUInt32LE(0, offset); offset += 4; // virtue
 	character.writeUInt32LE(0, offset); offset += 4; // honor
-	character.writeUInt16LE(0, offset); offset += 2; // job points
-	character.writeUInt32LE(100, offset); offset += 4;
-	character.writeUInt32LE(100, offset); offset += 4;
-	character.writeUInt16LE(50, offset); offset += 2;
-	character.writeUInt16LE(50, offset); offset += 2;
+	character.writeUInt16LE(getProgress(data).statusPoints, offset); offset += 2; // status points
+	character.writeUInt32LE(maxHP({ progress: getProgress(data) }), offset); offset += 4;
+	character.writeUInt32LE(maxHP({ progress: getProgress(data) }), offset); offset += 4;
+	character.writeUInt16LE(maxSP({ progress: getProgress(data) }), offset); offset += 2;
+	character.writeUInt16LE(maxSP({ progress: getProgress(data) }), offset); offset += 2;
 	character.writeUInt16LE(150, offset); offset += 2; // movement speed
 	character.writeUInt16LE(0, offset); offset += 2; // novice job
 	character.writeUInt16LE(data.head, offset); offset += 2; // hair
 	character.writeUInt16LE(0, offset); offset += 2; // weapon
 	character.writeUInt16LE(getProgress(data).baseLevel, offset); offset += 2; // base level
-	character.writeUInt16LE(0, offset); offset += 2; // skill points
+	character.writeUInt16LE(getProgress(data).skillPoints, offset); offset += 2; // skill points
 	character.writeUInt16LE(0, offset); offset += 2; // accessory
 	character.writeUInt16LE(0, offset); offset += 2; // shield
 	character.writeUInt16LE(0, offset); offset += 2; // accessory 2
@@ -380,7 +410,7 @@ function characterRecord(data) {
 	character.writeUInt16LE(data.headPal, offset); offset += 2; // hair palette
 	character.writeUInt16LE(0, offset); offset += 2; // body palette
 	writeString(character, offset, 24, data.name); offset += 24;
-	for (const stat of data.stats) character[offset++] = stat;
+	for (const stat of getProgress(data).stats) character[offset++] = stat;
 	character[offset++] = data.slot; // character slot
 	character[offset++] = data.headPal; // hair color
 	character.writeUInt16LE(0, offset); offset += 2; // name changed
@@ -447,7 +477,7 @@ function spawnMonsters(session) {
 	const definitions = [
 		{ job: 1002, name: 'Poring', dx: 3, dy: 1 },
 		{ job: 1007, name: 'Fabre', dx: -3, dy: 1 },
-		{ job: 1113, name: 'Drops', dx: 0, dy: -3 }
+		{ job: 1113, name: 'Drops', dx: 2, dy: -3 }
 	];
 	const packets = [];
 
@@ -481,10 +511,20 @@ function spawnDemoActors(session) {
 		{ id: GUIDE_ID, objecttype: 6, job: 100, name: 'Demo Guide', position: [x + 2, y + 2] },
 		{ id: TRAVEL_ID, objecttype: 6, job: 100, name: 'Travel Guide', position: [x - 2, y + 2] },
 		{ id: BOT_IDS[0], objecttype: 0, job: 0, head: 3, name: 'Demo Alice', position: [x + 4, y + 2] },
-		{ id: BOT_IDS[1], objecttype: 0, job: 0, head: 4, name: 'Demo Bob', position: [x - 4, y + 2] }
+		{ id: BOT_IDS[1], objecttype: 0, job: 0, head: 4, name: 'Demo Bob', position: [x - 4, y + 2] },
+		{ id: SHOP_ID, objecttype: 6, job: 101, name: 'Potion Merchant', position: [x, y + 3] },
+		{ id: PORTAL_ID, objecttype: 6, job: 45, name: 'Town Portal', position: [x, y - 5] }
 	];
 	session.demoActors = new Map(actors.map(actor => [actor.id, actor]));
-	return actors.map(monsterEntry);
+	const portal = actors[5];
+	const effect = Buffer.alloc(14);
+	effect.writeUInt32LE(PORTAL_ID, 0);
+	effect.writeUInt32LE(PORTAL_ID, 4);
+	effect.writeInt16LE(portal.position[0], 8);
+	effect.writeInt16LE(portal.position[1], 10);
+	effect[12] = 0x81; // warp skill zone
+	effect[13] = 1;
+	return [...actors.map(monsterEntry), staticPacket(0x11f, effect)];
 }
 
 function botTick(webSocket, session) {
@@ -504,28 +544,105 @@ function botTick(webSocket, session) {
 function contactNpc(webSocket, session, id) {
 	if (session.playerHP <= 0 || !session.demoActors || !session.demoActors.has(id)) return;
 	if (id === TRAVEL_ID) {
-		stopAttacking(session);
-		clearTimeout(session.moveTimer);
-		clearInterval(session.monsterTimer);
-		session.monsterTimer = null;
-		session.mapGeneration = (session.mapGeneration || 0) + 1;
-		session.mapName = session.mapName === 'payon.gat' ? MAP_NAME : 'payon.gat';
-		session.position = MAPS[session.mapName].slice();
-		session.monsters.clear();
-		session.groundItems = new Map();
-		session.demoActors.clear();
-		const payload = Buffer.alloc(20);
-		writeString(payload, 0, 16, session.mapName);
-		payload.writeInt16LE(session.position[0], 16);
-		payload.writeInt16LE(session.position[1], 18);
-		webSocket.send(staticPacket(0x91, payload));
+		travelMap(webSocket, session);
+	}
+	else if (id === SHOP_ID) {
+		session.shopMode = 'select';
+		const payload = Buffer.alloc(4);
+		payload.writeUInt32LE(id);
+		webSocket.send(staticPacket(0xc4, payload));
 	}
 	else if (id === GUIDE_ID) {
 		const owner = Buffer.alloc(4);
 		owner.writeUInt32LE(id);
-		const text = Buffer.from('[Demo Guide] Click monsters to fight and loot potions. Click the Travel Guide to visit another town.\0', 'ascii');
+		const text = Buffer.from('[Demo Guide] Fight monsters for EXP and potions. Spend points on stats and Bash. Visit the merchant, or step into the portal to travel.\0', 'ascii');
 		webSocket.send(Buffer.concat([variablePacket(0xb4, Buffer.concat([owner, text])), staticPacket(0xb6, owner)]));
 	}
+}
+
+function travelMap(webSocket, session) {
+	stopAttacking(session);
+	clearTimeout(session.moveTimer);
+	clearInterval(session.monsterTimer);
+	session.moveTimer = null;
+	session.monsterTimer = null;
+	session.shopMode = null;
+	session.mapGeneration = (session.mapGeneration || 0) + 1;
+	session.mapName = session.mapName === 'payon.gat' ? MAP_NAME : 'payon.gat';
+	session.position = MAPS[session.mapName].slice();
+	session.monsters.clear();
+	session.groundItems = new Map();
+	session.demoActors.clear();
+	const payload = Buffer.alloc(20);
+	writeString(payload, 0, 16, session.mapName);
+	payload.writeInt16LE(session.position[0], 16);
+	payload.writeInt16LE(session.position[1], 18);
+	webSocket.send(staticPacket(0x91, payload));
+}
+
+function selectShop(webSocket, session, packet) {
+	if (session.playerHP <= 0 || session.shopMode !== 'select' || packet.readUInt32LE(2) !== SHOP_ID) return;
+	const type = packet[6];
+	if (type === 0) {
+		session.shopMode = 'buy';
+		const item = Buffer.alloc(11);
+		item.writeInt32LE(BUY_PRICE, 0);
+		item.writeInt32LE(BUY_PRICE, 4);
+		item[8] = 0;
+		item.writeUInt16LE(POTION_ID, 9);
+		webSocket.send(variablePacket(0xc6, item));
+	}
+	else if (type === 1) {
+		session.shopMode = 'sell';
+		const item = session.potionCount ? Buffer.alloc(10) : Buffer.alloc(0);
+		if (item.length) {
+			item.writeInt16LE(POTION_INDEX, 0);
+			item.writeInt32LE(SELL_PRICE, 2);
+			item.writeInt32LE(SELL_PRICE, 6);
+		}
+		webSocket.send(variablePacket(0xc7, item));
+	}
+	else session.shopMode = null;
+}
+function shopTransaction(webSocket, session, id, packet) {
+	const buy = id === 0xc8;
+	const p = session.progress || (session.progress = getProgress(session));
+	const mode = buy ? 'buy' : 'sell';
+	let count = 0;
+	let result = 1;
+	if (session.shopMode === mode && session.playerHP > 0 && packet.length === 8) {
+		count = packet.readInt16LE(buy ? 4 : 6);
+		const item = packet.readUInt16LE(buy ? 6 : 4);
+		if (count > 0 && item === (buy ? POTION_ID : POTION_INDEX) &&
+		    (buy ? count * BUY_PRICE <= p.zeny && session.potionCount + count <= 32767 : count <= session.potionCount && p.zeny + count * SELL_PRICE <= 2147483647)) result = 0;
+	}
+	session.shopMode = null;
+	const packets = [];
+	if (!result) {
+		if (buy) {
+			p.zeny -= count * BUY_PRICE;
+			session.potionCount += count;
+			p.potionCount = session.potionCount;
+			const payload = Buffer.alloc(21);
+			payload.writeUInt16LE(POTION_INDEX, 0);
+			payload.writeUInt16LE(count, 2);
+			payload.writeUInt16LE(POTION_ID, 4);
+			payload[6] = 1;
+			packets.push(staticPacket(0xa0, payload));
+		}
+		else {
+			p.zeny += count * SELL_PRICE;
+			session.potionCount -= count;
+			p.potionCount = session.potionCount;
+			const payload = Buffer.alloc(6);
+			payload.writeUInt16LE(POTION_INDEX, 2);
+			payload.writeInt16LE(count, 4);
+			packets.push(staticPacket(0x7fa, payload));
+		}
+		packets.push(statusChange(20, p.zeny));
+	}
+	packets.push(staticPacket(buy ? 0xca : 0xcb, Buffer.from([result])));
+	webSocket.send(Buffer.concat(packets));
 }
 
 function monsterEntry(monster) {
@@ -622,8 +739,8 @@ function startMonsterAI(webSocket, session) {
 
 function revivePlayer(webSocket, session) {
 	if (session.playerHP > 0 || session.deathTimer) return;
-	session.playerHP = MAX_PLAYER_HP;
-	session.playerSP = MAX_PLAYER_SP;
+	session.playerHP = maxHP(session);
+	session.playerSP = maxSP(session);
 	const payload = Buffer.alloc(6);
 	payload.writeUInt32LE(PLAYER_GID, 0);
 	webSocket.send(Buffer.concat([
@@ -649,7 +766,8 @@ function usePotion(webSocket, session, packet) {
 	let healed = 0;
 	if (success) {
 		session.potionCount--;
-		healed = Math.min(POTION_HEAL, MAX_PLAYER_HP - session.playerHP);
+		if (session.progress) session.progress.potionCount = session.potionCount;
+		healed = Math.min(POTION_HEAL, maxHP(session) - session.playerHP);
 		session.playerHP += healed;
 	}
 	const ack = Buffer.alloc(5);
@@ -679,7 +797,7 @@ function attackMonster(webSocket, session, target) {
 		return false;
 	}
 
-	const damage = 20;
+	const damage = 20 + ((session.progress && session.progress.stats[0]) || 1) - 1;
 	monster.hp = Math.max(0, monster.hp - damage);
 	const packets = [entityAction(PLAYER_GID, monster.id, damage, 0), monsterHP(monster)];
 	if (!monster.hp) packets.push(...awardExperience(session));
@@ -723,8 +841,59 @@ function removeDefeatedMonster(webSocket, session, monster) {
 
 // Progress is kept on the selected in-memory character across map reconnects.
 function getProgress(owner) {
-	if (!owner.progress) owner.progress = { baseLevel: 1, jobLevel: 1, baseExp: 0, jobExp: 0 };
+	if (!owner.progress) owner.progress = { baseLevel: 1, jobLevel: 1, baseExp: 0, jobExp: 0, statusPoints: 0, skillPoints: 0, bashLevel: 1, zeny: 500, potionCount: owner.potionCount ?? 10, stats: (owner.stats || [1, 1, 1, 1, 1, 1]).slice() };
 	return owner.progress;
+}
+
+function maxHP(session) {
+	const p = session.progress;
+	return p ? MAX_PLAYER_HP + (p.baseLevel - 1) * 10 + (p.stats[2] - 1) * 2 : MAX_PLAYER_HP;
+}
+function maxSP(session) {
+	const p = session.progress;
+	return p ? MAX_PLAYER_SP + (p.baseLevel - 1) * 5 + (p.stats[3] - 1) * 2 : MAX_PLAYER_SP;
+}
+function statusPacket(session) {
+	const p = session.progress || (session.progress = getProgress(session));
+	const payload = Buffer.alloc(42);
+	payload.writeInt16LE(p.statusPoints, 0);
+	for (let i = 0; i < 6; i++) {
+		payload[2 + i * 2] = p.stats[i];
+		payload[3 + i * 2] = 1;
+	}
+	payload.writeInt16LE(20 + p.stats[0] - 1, 14);
+	return staticPacket(0xbd, payload);
+}
+function upgradeStat(webSocket, session, packet) {
+	const p = session.progress || (session.progress = getProgress(session));
+	const id = packet.readUInt16LE(2);
+	const index = id - 13;
+	const valid = session.playerHP > 0 && index >= 0 && index < 6 && packet[4] === 1 && p.statusPoints > 0 && p.stats[index] < 99;
+	const ack = Buffer.alloc(4);
+	ack.writeUInt16LE(id, 0);
+	if (valid) {
+		p.statusPoints--;
+		p.stats[index]++;
+		ack[2] = 1;
+		ack[3] = p.stats[index];
+	}
+	webSocket.send(Buffer.concat([staticPacket(0xbc, ack), statusChange(9, p.statusPoints), statusPacket(session), statusChange(6, maxHP(session)), statusChange(8, maxSP(session))]));
+}
+function upgradeSkill(webSocket, session, id) {
+	const p = session.progress || (session.progress = getProgress(session));
+	if (session.playerHP <= 0 || id !== SKILL_BASH || p.skillPoints < 1 || p.bashLevel >= 10) {
+		webSocket.send(skillFailure(id));
+		return;
+	}
+	p.skillPoints--;
+	p.bashLevel++;
+	const payload = Buffer.alloc(9);
+	payload.writeUInt16LE(id, 0);
+	payload.writeInt16LE(p.bashLevel, 2);
+	payload.writeInt16LE(8, 4);
+	payload.writeInt16LE(1, 6);
+	payload[8] = p.bashLevel < 10 ? 1 : 0;
+	webSocket.send(Buffer.concat([statusChange(12, p.skillPoints), staticPacket(0x10e, payload)]));
 }
 
 function baseExpRequired(level) { return 50 + 25 * (level - 1); }
@@ -750,18 +919,20 @@ function awardExperience(session) {
 	while (progress.baseLevel < 99 && progress.baseExp >= baseExpRequired(progress.baseLevel)) {
 		progress.baseExp -= baseExpRequired(progress.baseLevel++);
 		baseLevelUp = true;
+		progress.statusPoints += 3;
 	}
 	while (progress.jobLevel < 50 && progress.jobExp >= jobExpRequired(progress.jobLevel)) {
 		progress.jobExp -= jobExpRequired(progress.jobLevel++);
 		jobLevelUp = true;
+		progress.skillPoints++;
 	}
 	if (progress.baseLevel === 99) progress.baseExp = 0;
 	if (progress.jobLevel === 50) progress.jobExp = 0;
 	const packets = progressPackets(progress, baseLevelUp, jobLevelUp);
 	if (baseLevelUp || jobLevelUp) {
-		session.playerHP = MAX_PLAYER_HP;
-		session.playerSP = MAX_PLAYER_SP;
-		packets.push(statusChange(5, session.playerHP), statusChange(7, session.playerSP));
+		session.playerHP = maxHP(session);
+		session.playerSP = maxSP(session);
+		packets.push(statusChange(6, maxHP(session)), statusChange(8, maxSP(session)), statusChange(5, session.playerHP), statusChange(7, session.playerSP), statusChange(9, progress.statusPoints), statusChange(12, progress.skillPoints), statusPacket(session));
 	}
 	if (baseLevelUp) packets.push(notifyEffect(PLAYER_GID, 371));
 	if (jobLevelUp) packets.push(notifyEffect(PLAYER_GID, 158));
@@ -801,13 +972,15 @@ function pickupItem(webSocket, session, id) {
 	const packets = [staticPacket(0xa0, payload)];
 	if (valid) {
 		session.potionCount += item.count;
+		if (session.progress) session.progress.potionCount = session.potionCount;
 		session.groundItems.delete(id);
 		packets.push(entityAction(PLAYER_GID, id, 0, 1), itemDisappear(id));
 	}
 	webSocket.send(Buffer.concat(packets));
 }
 
-function skillList() {
+function skillList(session = {}) {
+	const progress = session.progress || getProgress(session);
 	const skills = [
 		{ id: SKILL_BASH, type: 1, cost: 8, range: 1, name: 'SM_BASH' },
 		{ id: SKILL_FIRST_AID, type: 4, cost: 3, range: 1, name: 'NV_FIRSTAID' }
@@ -816,10 +989,11 @@ function skillList() {
 		const entry = Buffer.alloc(37);
 		entry.writeInt16LE(skill.id, 0);
 		entry.writeInt32LE(skill.type, 2);
-		entry.writeInt16LE(1, 6);
+		entry.writeInt16LE(skill.id === SKILL_BASH ? progress.bashLevel : 1, 6);
 		entry.writeInt16LE(skill.cost, 8);
 		entry.writeInt16LE(skill.range, 10);
 		writeString(entry, 12, 24, skill.name);
+		entry[36] = skill.id === SKILL_BASH && progress.bashLevel < 10 ? 1 : 0;
 		return entry;
 	});
 	return variablePacket(0x10f, Buffer.concat(entries));
@@ -861,7 +1035,7 @@ function useSkill(webSocket, session, packet) {
 	const validTarget = id === SKILL_FIRST_AID ? target === PLAYER_GID :
 		id === SKILL_BASH && monster && Math.max(Math.abs(monster.position[0] - session.position[0]),
 			Math.abs(monster.position[1] - session.position[1])) <= 1;
-	if (!cost || level !== 1 || session.playerHP <= 0 || session.playerSP < cost || !validTarget) {
+	if (!cost || level < 1 || level > (id === SKILL_BASH ? (session.progress || getProgress(session)).bashLevel : 1) || session.playerHP <= 0 || session.playerSP < cost || !validTarget) {
 		webSocket.send(skillFailure(id));
 		return;
 	}
@@ -869,7 +1043,7 @@ function useSkill(webSocket, session, packet) {
 	session.playerSP -= cost;
 	const packets = [statusChange(7, session.playerSP)];
 	if (id === SKILL_FIRST_AID) {
-		const healed = Math.min(5, MAX_PLAYER_HP - session.playerHP);
+		const healed = Math.min(5, maxHP(session) - session.playerHP);
 		session.playerHP += healed;
 		const payload = Buffer.alloc(13);
 		payload.writeUInt16LE(id, 0);
@@ -882,7 +1056,7 @@ function useSkill(webSocket, session, packet) {
 		packets.push(statusChange(5, session.playerHP));
 	}
 	else {
-		const damage = 30;
+		const damage = 20 + 10 * level;
 		monster.hp = Math.max(0, monster.hp - damage);
 		const payload = Buffer.alloc(29);
 		payload.writeUInt16LE(id, 0);

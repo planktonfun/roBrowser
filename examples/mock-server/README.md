@@ -30,8 +30,12 @@ one another while chasing. Each defeated monster grants 25 base EXP and 20 job
 EXP; the first base and job levels require 50 and 40 EXP respectively, with
 requirements increasing each level. The mock updates the level and experience
 bars, refills HP and SP on either base or job level-up, and plays level-up
-effects, but does not grant stat or skill points.
-Progress survives map reconnects until the server restarts.
+effects. Each base level grants three stat points; each job level grants one
+skill point. Spend stat points in the status window and skill points to raise
+Bash up to level 10. Stats cost one point each: STR increases normal attack
+damage, VIT increases maximum HP, and INT increases maximum SP. The other
+stats can be raised but do not yet affect combat. Base levels also increase
+maximum HP and SP. Progress survives reconnects until the server restarts.
 
 Each monster drops one red potion. Click it to walk over and pick it up; it is
 added to your potion stack with a pickup animation and disappears after 60
@@ -39,24 +43,31 @@ seconds if left on the floor. On death, choose return to save point to revive in
 (the mock does not implement save-point travel).
 
 The character starts with 10 red potions in the usable inventory tab. Using one
-restores up to 40 HP and consumes it; inventory is reset on a new map session.
+restores up to 40 HP and consumes it; inventory survives reconnects until the
+server restarts.
 Sounds require the client audio to be enabled and the relevant assets to be
 available.
 
 The mock grants level 1 Bash and First Aid. The default shortcut bar binds Bash
 (F1, then click an adjacent monster), First Aid (F2), and a red potion (F3).
 You can drag skills and items to other slots; changes last for the current map
-session only. Bash costs 8 SP and deals 30 damage; First Aid costs 3 SP and
-restores up to 5 HP. Bash uses a fallback hit animation and sound; First Aid,
+session only. Bash costs 8 SP and deals 20 plus 10 damage per skill level;
+First Aid costs 3 SP and restores up to 5 HP. Bash uses a fallback hit animation and sound; First Aid,
 potions, and revival show recovery effects. Healing amounts appear as green
 numbers. Effects and sounds require the corresponding client settings and
 assets; a first effect can take longer to appear while its STR and textures
 load. SP is restored on revival, but does not regenerate. Other skills and
-skill upgrades are not implemented.
+First Aid upgrades are not implemented.
 
-Click the Demo Guide for a short explanation, or click the Travel Guide to
-travel between Prontera and Payon. Travel keeps your HP, SP, inventory and
-shortcuts for the current connection, but clears ground drops. Two simulated
+Click the Demo Guide for a short explanation. To travel between Prontera and
+Payon, step on the portal five tiles south of the arrival point, or click the
+Travel Guide. The portal uses the existing Pneuma ground effect as a visual
+fallback, so effects and their assets must be enabled to see it.
+
+Click the Potion Merchant to buy red potions for 50 zeny or sell them for 25
+zeny each; characters start with 500 zeny. Money and upgrades remain in memory
+until the server restarts, as does the potion inventory.
+Travel keeps your HP, SP, inventory and shortcuts for the current connection, but clears ground drops. Two simulated
 novice players walk back and forth; they are local decorative bots, not shared
 players and do not fight or chat. The mock does not validate map terrain for
 its actors.

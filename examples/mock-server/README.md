@@ -15,7 +15,13 @@ connections on that WebSocket port. The example uses a local WebSocket URL for
 HTTP pages and the matching forwarded HTTPS port when served from GitHub
 Codespaces. In Codespaces, make port `9000` visible to the browser.
 
-The demo logs in automatically as `demo` / `demo`. Map assets are still loaded
-from the configured remote client, so an internet connection is required.
+The demo logs in automatically as `demo` / `demo`. Click a nearby monster to
+attack; continuous attacks stop when you move, cancel the lock-on, or defeat
+the target. Hits show damage and play the client animation sounds; defeated
+monsters play their death animation before a replacement spawns. Sounds require
+the client audio to be enabled and the relevant assets to be available.
+
+Map assets are still loaded from the configured remote client, so an internet
+connection is required.
 
 Run the packet builder tests with `npm test`.

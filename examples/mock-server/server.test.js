@@ -6,6 +6,9 @@ const {
 	acceptCharacterList,
 	acceptLogin,
 	acceptMapEntry,
+	attackMonster,
+	entityAction,
+	handlePacket,
 	monsterEntry,
 	monsterMove,
 	packetLength,
@@ -13,7 +16,8 @@ const {
 	packPosition,
 	playerMove,
 	sendRawAndPacket,
-	unpackMove
+	unpackMove,
+	vanish
 } = require('./server');
 
 test('login response includes a 32-byte local server entry', () => {
@@ -91,6 +95,76 @@ test('movement coordinates round-trip using the RO 5-byte position encoding', ()
 	assert.deepEqual(unpackMove(movement, 2), [321, 456]);
 });
 
+test('combat packet encodes a regular damaging hit and death', () => {
+	const packet = entityAction(2_000_001, 3_000_000, 20, 0);
+	assert.equal(packet.length, 29);
+	assert.equal(packet.readUInt16LE(0), 0x8a);
+	assert.equal(packet.readUInt32LE(2), 2_000_001);
+	assert.equal(packet.readUInt32LE(6), 3_000_000);
+	assert.equal(packet.readInt32LE(14), 500);
+	assert.equal(packet.readInt32LE(18), 500);
+	assert.equal(packet.readInt16LE(22), 20);
+	assert.equal(packet.readInt16LE(24), 1);
+	assert.equal(packet[26], 0);
+	assert.equal(packet.readInt16LE(27), 0);
+	assert.equal(vanish(3_000_000).readUInt8(6), 1);
+});
+
+test('attacks use the map AID and delay death until the last hit lands', async () => {
+	const monster = { id: 3_000_000, hp: 20, maxHP: 60, position: [151, 150], job: 1002, name: 'Poring' };
+	const session = { position: [150, 150], playerHP: 100, monsters: new Map([[monster.id, monster]]) };
+	const messages = [];
+	const socket = { readyState: 1, send: message => messages.push(message) };
+	assert.equal(attackMonster(socket, session, monster.id), false);
+	assert.equal(session.monsters.size, 0);
+	assert.equal(messages.length, 1);
+	assert.equal(messages[0].readUInt32LE(2), 2_000_001);
+	assert.equal(messages[0].readUInt32LE(6), monster.id);
+	assert.equal(messages[0].readUInt16LE(29), 0x977);
+	assert.equal(messages[0].readUInt32LE(35), 0);
+	assert.equal(attackMonster(socket, session, monster.id), false);
+	await new Promise(resolve => setTimeout(resolve, 650));
+	assert.equal(messages.length, 2);
+	assert.equal(messages[1].readUInt16LE(0), 0x80);
+	assert.equal(messages[1].readUInt32LE(2), monster.id);
+	assert.equal(messages[1][6], 1);
+	socket.readyState = 3;
+});
+
+test('continuous attacks repeat and cancel lockon stops them', async () => {
+	const monster = { id: 3_000_001, hp: 60, maxHP: 60, position: [151, 150] };
+	const session = { role: 'map', position: [150, 150], playerHP: 100, monsters: new Map([[monster.id, monster]]) };
+	const messages = [];
+	const socket = { readyState: 1, send: message => messages.push(message) };
+	const request = Buffer.alloc(7);
+	request.writeUInt32LE(monster.id, 2);
+	request[6] = 7;
+	handlePacket(socket, session, 0x0369, request);
+	assert.equal(monster.hp, 40);
+	await new Promise(resolve => setTimeout(resolve, 550));
+	assert.equal(monster.hp, 20);
+	handlePacket(socket, session, 0x0118, Buffer.alloc(2));
+	assert.equal(session.attackTimer, null);
+	assert.equal(messages.length, 2);
+});
+
+test('non-attack actions and targets out of range do not cause damage', () => {
+	const monster = { id: 3_000_001, hp: 60, maxHP: 60, position: [153, 150] };
+	const session = { role: 'map', position: [150, 150], playerHP: 100, monsters: new Map([[monster.id, monster]]) };
+	const messages = [];
+	const socket = { readyState: 1, send: message => messages.push(message) };
+	const request = Buffer.alloc(7);
+	request.writeUInt32LE(monster.id, 2);
+	request[6] = 7;
+	handlePacket(socket, session, 0x0369, request);
+	monster.position = [151, 150];
+	request[6] = 2;
+	handlePacket(socket, session, 0x0369, request);
+	assert.equal(monster.hp, 60);
+	assert.equal(messages.length, 0);
+	assert.ok(!session.attackTimer);
+});
+
 function decodeMoveData(packet, offset) {
 	const a = packet[offset];
 	const b = packet[offset + 1];
@@ -105,3 +179,32 @@ function decodeMoveData(packet, offset) {
 		((d & 0x03) << 8) | e
 	];
 }
+
+test('weapon attack sound is set for unarmed and equipped characters', () => {
+	const fs = require('node:fs');
+	const vm = require('node:vm');
+	const path = require('node:path');
+	let init;
+	const pending = [];
+	const dependencies = {
+		'Core/Client': { loadFile: (file, callback) => { if (callback) pending.push(callback); } },
+		'DB/DBManager': {
+			getWeaponSound: id => `sound-${id}`,
+			getWeaponPath: id => `weapon-${id}`
+		},
+		'DB/Monsters/ShadowTable': {},
+		'DB/Jobs/MountTable': {},
+		'./EntityAction': () => {}
+	};
+	const code = fs.readFileSync(path.join(__dirname, '../../src/Renderer/Entity/EntityView.js'), 'utf8');
+	vm.runInNewContext(code, { define: factory => { init = factory(id => dependencies[id]); } });
+	const entity = { sound: {}, _sex: 0 };
+	init.call(entity);
+	entity.weapon = 0;
+	assert.equal(entity.sound.attackFile, 'sound-0');
+	entity.weapon = 1;
+	assert.equal(entity.sound.attackFile, 'sound-1');
+	entity.weapon = 0;
+	pending.forEach(callback => callback());
+	assert.equal(entity.sound.attackFile, 'sound-0');
+});

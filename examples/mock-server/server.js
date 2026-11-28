@@ -10,6 +10,14 @@ const ACCOUNT_ID = 2_000_001;
 const CHARACTER_ID = 2_000_002;
 const AUTH_CODE = 12_345;
 
+// On the map server the player entity is identified by the account ID: the
+// client stores the raw AID packet sent on map entry as Session.Character.GID
+// and looks the player up by that ID in ZC.NOTIFY_ACT / ZC.STOPMOVE. Using
+// CHARACTER_ID here makes the client drop every combat packet (unknown
+// source entity), so attack animations and floating damage never display.
+const PLAYER_GID = ACCOUNT_ID;
+const ATTACK_DELAY_MS = 500;
+
 const httpServer = http.createServer((request, response) => {
 	response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
 	response.end('roBrowser development mock server\n');
@@ -36,6 +44,7 @@ httpServer.on('upgrade', (request, socket, head) => {
 			playerHP: 100,
 			moveTimer: null,
 			monsterTimer: null,
+			attackTimer: null,
 			monsters: new Map()
 		});
 		webSocketServer.emit('connection', webSocket, request);
@@ -61,6 +70,7 @@ webSocketServer.on('connection', (webSocket) => {
 		if (session.monsterTimer) {
 			clearInterval(session.monsterTimer);
 		}
+		stopAttacking(session);
 	});
 });
 
@@ -141,7 +151,7 @@ function handlePacket(webSocket, session, id, packet) {
 		case 'map':
 			if (id === 0x022d) {
 				const aid = Buffer.alloc(4);
-				aid.writeUInt32LE(ACCOUNT_ID);
+				aid.writeUInt32LE(PLAYER_GID);
 				sendRawAndPacket(webSocket, aid, acceptMapEntry(session.position));
 				console.log('[map] Character entered', MAP_NAME);
 			}
@@ -153,7 +163,8 @@ function handlePacket(webSocket, session, id, packet) {
 				]));
 				startMonsterAI(webSocket, session);
 			}
-			else if (id === 0x0437) {
+		else if (id === 0x0437) {
+				stopAttacking(session);
 				const destination = unpackMove(packet, 2);
 				const distance = Math.max(
 					Math.abs(destination[0] - session.position[0]),
@@ -164,18 +175,31 @@ function handlePacket(webSocket, session, id, packet) {
 					clearTimeout(session.moveTimer);
 				}
 
-				webSocket.send(playerMove(CHARACTER_ID, session.position, destination));
+				webSocket.send(playerMove(PLAYER_GID, session.position, destination));
 				session.position = destination;
 				session.moveTimer = setTimeout(() => {
 					session.moveTimer = null;
 					if (webSocket.readyState === 1) {
-						webSocket.send(stopMove(CHARACTER_ID, session.position));
+						webSocket.send(stopMove(PLAYER_GID, session.position));
 					}
 				}, Math.max(150, distance * 150));
 				session.moveTimer.unref();
 			}
 			else if (id === 0x0369) {
-				attackMonster(webSocket, session, packet);
+				stopAttacking(session);
+				const action = packet[6];
+				if (action === 0 || action === 7) {
+					const target = packet.readUInt32LE(2);
+					if (attackMonster(webSocket, session, target) && action === 7) {
+						session.attackTimer = setInterval(() => {
+							if (!attackMonster(webSocket, session, target)) stopAttacking(session);
+						}, ATTACK_DELAY_MS);
+						session.attackTimer.unref();
+					}
+				}
+			}
+			else if (id === 0x0118) {
+				stopAttacking(session);
 			}
 			else if (id === 0x00f3) {
 				webSocket.send(variablePacket(0x8e, packet.subarray(4)));
@@ -377,7 +401,7 @@ function startMonsterAI(webSocket, session) {
 			else if (distance <= 1 && session.playerHP > 0) {
 				session.playerHP = Math.max(0, session.playerHP - 5);
 				packets.push(
-					entityAction(monster.id, CHARACTER_ID, 5, 0),
+					entityAction(monster.id, PLAYER_GID, 5, 0),
 					statusChange(5, session.playerHP)
 				);
 			}
@@ -390,25 +414,37 @@ function startMonsterAI(webSocket, session) {
 	session.monsterTimer.unref();
 }
 
-function attackMonster(webSocket, session, packet) {
-	const monster = session.monsters.get(packet.readUInt32LE(2));
-	if (!monster) {
-		return;
+function stopAttacking(session) {
+	if (session.attackTimer) {
+		clearInterval(session.attackTimer);
+		session.attackTimer = null;
+	}
+}
+
+function attackMonster(webSocket, session, target) {
+	const monster = session.monsters.get(target);
+	if (webSocket.readyState !== 1 || !monster || session.playerHP <= 0 ||
+	    Math.max(Math.abs(monster.position[0] - session.position[0]),
+	             Math.abs(monster.position[1] - session.position[1])) > 1) {
+		return false;
 	}
 
 	const damage = 20;
 	monster.hp = Math.max(0, monster.hp - damage);
-	const responses = [
-		entityAction(CHARACTER_ID, monster.id, damage, 0),
+	webSocket.send(Buffer.concat([
+		entityAction(PLAYER_GID, monster.id, damage, 0),
 		monsterHP(monster)
-	];
+	]));
 
 	if (!monster.hp) {
-		responses.push(vanish(monster.id));
+		// Remove it from combat immediately, but let the final hit land before
+		// the death packet replaces the client's scheduled hurt animation.
 		session.monsters.delete(monster.id);
-		webSocket.send(Buffer.concat(responses));
 		setTimeout(() => {
-			if (webSocket.readyState === 1) {
+			if (webSocket.readyState !== 1) return;
+			webSocket.send(vanish(monster.id));
+			setTimeout(() => {
+				if (webSocket.readyState !== 1) return;
 				const replacement = {
 					id: nextMonsterId++,
 					job: monster.job,
@@ -419,19 +455,12 @@ function attackMonster(webSocket, session, packet) {
 				};
 				session.monsters.set(replacement.id, replacement);
 				webSocket.send(Buffer.concat([monsterEntry(replacement), monsterHP(replacement)]));
-			}
-		}, 5000).unref();
-		return;
+			}, 5000).unref();
+		}, ATTACK_DELAY_MS + 100).unref();
+		return false;
 	}
 
-	if (Math.abs(monster.position[0] - session.position[0]) <= 1 &&
-	    Math.abs(monster.position[1] - session.position[1]) <= 1) {
-		session.playerHP = Math.max(0, session.playerHP - 5);
-		responses.push(entityAction(monster.id, CHARACTER_ID, 5, 0));
-		responses.push(statusChange(5, session.playerHP));
-	}
-
-	webSocket.send(Buffer.concat(responses));
+	return true;
 }
 
 function sendMonsterName(webSocket, session, id) {
@@ -491,8 +520,8 @@ function entityAction(source, target, damage, action) {
 	payload.writeUInt32LE(source, 0);
 	payload.writeUInt32LE(target, 4);
 	payload.writeUInt32LE(Date.now() >>> 0, 8);
-	payload.writeInt32LE(500, 12);
-	payload.writeInt32LE(500, 16);
+	payload.writeInt32LE(ATTACK_DELAY_MS, 12);
+	payload.writeInt32LE(ATTACK_DELAY_MS, 16);
 	payload.writeInt16LE(damage, 20);
 	payload.writeInt16LE(1, 22);
 	payload[24] = action;
@@ -503,7 +532,7 @@ function entityAction(source, target, damage, action) {
 function vanish(id) {
 	const payload = Buffer.alloc(5);
 	payload.writeUInt32LE(id, 0);
-	payload[4] = 0;
+	payload[4] = 1; // death, rather than leaving the area
 	return staticPacket(0x80, payload);
 }
 
@@ -567,6 +596,9 @@ module.exports = {
 	acceptCharacterList,
 	acceptLogin,
 	acceptMapEntry,
+	attackMonster,
+	entityAction,
+	handlePacket,
 	monsterEntry,
 	monsterMove,
 	packetLength,
@@ -575,5 +607,6 @@ module.exports = {
 	packPosition,
 	playerMove,
 	sendRawAndPacket,
-	unpackMove
+	unpackMove,
+	vanish
 };

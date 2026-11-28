@@ -25,6 +25,7 @@ define(function( require )
 	var ChromeSocket   = require('./SocketHelpers/ChromeSocket');
 	var JavaSocket     = require('./SocketHelpers/JavaSocket');
 	var WebSocket      = require('./SocketHelpers/WebSocket');
+	var PeerSocket     = require('./SocketHelpers/PeerJS');
 	var TCPSocket      = require('./SocketHelpers/TCPSocket');
 	var NodeSocket     = require('./SocketHelpers/NodeSocket');
 	var getModule      = require;
@@ -88,8 +89,13 @@ define(function( require )
 		var socket, Socket;
 		var proxy = Configs.get('socketProxy', null);
 
+		// The PeerJS demo supplies a same-origin gateway in its parent page.
+		if (proxy === 'peerjs') {
+			Socket = PeerSocket;
+		}
+
 		// Chrome App
-		if (Context.Is.APP) {
+		else if (Context.Is.APP) {
 			Socket = ChromeSocket;
 		}
 

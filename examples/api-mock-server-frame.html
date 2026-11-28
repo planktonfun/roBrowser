@@ -1,55 +1,14 @@
 <!DOCTYPE html>
 <html>
-	<head>
-		<title>roBrowser Local Mock Server</title>
-		<meta name="viewport" content="initial-scale=1.0, user-scalable=no" />
-		<script type="text/javascript" src="../api.js"></script>
-		<script type="text/javascript">
-			function initialize() {
-				var secure = window.location.protocol === 'https:';
-				var host = window.location.hostname;
-				var proxy;
-
-				if (host.endsWith('.app.github.dev')) {
-					host = host.replace(/-\d+\.app\.github\.dev$/, '-9000.app.github.dev');
-					proxy = (secure ? 'wss://' : 'ws://') + host + '/';
-				}
-				else {
-					proxy = (secure ? 'wss://' : 'ws://') + host + ':9000/';
-				}
-
-				var ROConfig = {
-					target:        document.getElementById("robrowser"),
-					type:          ROBrowser.TYPE.FRAME,
-					application:   ROBrowser.APP.ONLINE,
-					remoteClient:  "https://grf.robrowser.com/",
-					width:          800,
-					height:         600,
-					development:    true,
-					autoLogin:      ["demo", "demo"],
-					servers: [{
-						display:     "Local Mock",
-						desc:        "Local RO protocol mock server",
-						address:     "127.0.0.1",
-						port:        6900,
-						version:     25,
-						langtype:    12,
-						packetver:   20131223,
-						packetKeys:  false,
-						socketProxy: proxy,
-						adminList:   [2000001]
-					}],
-					skipServerList:  true,
-					skipIntro:       true
-				};
-				var RO = new ROBrowser(ROConfig);
-				RO.start();
-			}
-			window.addEventListener("load", initialize, false);
-		</script>
-	</head>
-	<body>
-		<h1>roBrowser Local Mock Server</h1>
-		<div id="robrowser">Initializing roBrowser...</div>
-	</body>
+<head>
+	<title>roBrowser PeerJS Mock Demo</title>
+	<meta name="viewport" content="initial-scale=1.0, user-scalable=no" />
+	<script src="../api.js"></script>
+</head>
+<body>
+	<h1>roBrowser PeerJS Mock Demo</h1>
+	<p id="peer-status">Starting PeerJS...</p>
+	<div id="robrowser">Waiting for a host...</div>
+	<script src="mock-server/peer-demo.bundle.js"></script>
+</body>
 </html>

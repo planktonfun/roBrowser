@@ -168,7 +168,8 @@ test('non-attack actions and targets out of range do not cause damage', () => {
 	request[6] = 2;
 	handlePacket(socket, session, 0x0369, request);
 	assert.equal(monster.hp, 60);
-	assert.equal(messages.length, 0);
+	assert.equal(messages.length, 1);
+	assert.equal(messages[0][26], 2); // sitting animation
 	assert.ok(!session.attackTimer);
 });
 

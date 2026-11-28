@@ -25,12 +25,16 @@ const MAX_PLAYER_SP = 50;
 const SKILL_BASH = 5;
 const SKILL_FIRST_AID = 142;
 const SHORTCUT_COUNT = 38;
+const CHARACTER_SLOTS = 9;
 
 const httpServer = http.createServer((request, response) => {
 	response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
 	response.end('roBrowser development mock server\n');
 });
 const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+// The demo has one shared, in-memory account. Character and map connections
+// are separate sockets, so the roster must outlive a character socket.
+const demoAccount = createMockAccount();
 const sessions = new WeakMap();
 let nextMonsterId = 3_000_000;
 
@@ -48,6 +52,7 @@ httpServer.on('upgrade', (request, socket, head) => {
 	webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
 		sessions.set(webSocket, {
 			role: { 6900: 'login', 6121: 'character', 5121: 'map' }[match[1]],
+			account: demoAccount,
 			position: [150, 150],
 			playerHP: MAX_PLAYER_HP,
 			potionCount: 10,
@@ -118,6 +123,8 @@ function packetLength(role, id, data, offset) {
 	if (role === 'character') {
 		switch (id) {
 			case 0x66: return 3;
+			case 0x67: return 37;
+			case 0x970: return 31;
 			case 0x187: return 6;
 		}
 	}
@@ -161,11 +168,20 @@ function handlePacket(webSocket, session, id, packet) {
 			if (id === 0x65) {
 				const enter = Buffer.alloc(4);
 				enter.writeUInt32LE(ACCOUNT_ID);
-				sendRawAndPacket(webSocket, enter, acceptCharacterList());
+				sendRawAndPacket(webSocket, enter, acceptCharacterList(session.account.characters));
+			}
+			else if (id === 0x67 || id === 0x970) {
+				createCharacter(webSocket, session.account, id, packet);
 			}
 			else if (id === 0x66) {
-				console.log('[character] Selected demo novice');
-				webSocket.send(zoneServerInfo());
+				const character = session.account.characters.find(entry => entry.slot === packet[2]);
+				if (character) {
+					console.log('[character] Selected', character.name);
+					webSocket.send(zoneServerInfo(character.id));
+				}
+				else {
+					webSocket.send(Buffer.from([0x6c, 0, 0]));
+				}
 			}
 			break;
 
@@ -292,17 +308,24 @@ function acceptLogin() {
 	return variablePacket(0x69, Buffer.concat([payload, server]));
 }
 
-function acceptCharacterList() {
-	const header = Buffer.alloc(23);
-	header[0] = 9;
-	header[1] = 0;
-	header[2] = 0;
-	header[3] = 0;
-	header.writeUInt32LE(1, 4);
+function createMockAccount() {
+	return {
+		nextCharacterId: CHARACTER_ID + 1,
+		characters: [{ id: CHARACTER_ID, name: 'Mock Novice', slot: 0, head: 2, headPal: 0, stats: [1, 1, 1, 1, 1, 1] }]
+	};
+}
 
+function acceptCharacterList(characters = createMockAccount().characters) {
+	const header = Buffer.alloc(23);
+	header[0] = CHARACTER_SLOTS;
+	header.writeUInt32LE(1, 4);
+	return variablePacket(0x6b, Buffer.concat([header, ...characters.map(characterRecord)]));
+}
+
+function characterRecord(data) {
 	const character = Buffer.alloc(144);
 	let offset = 0;
-	character.writeUInt32LE(CHARACTER_ID, offset); offset += 4;
+	character.writeUInt32LE(data.id, offset); offset += 4;
 	character.writeUInt32LE(0, offset); offset += 4; // experience
 	character.writeUInt32LE(0, offset); offset += 4; // zeny
 	character.writeUInt32LE(0, offset); offset += 4; // job experience
@@ -319,7 +342,7 @@ function acceptCharacterList() {
 	character.writeUInt16LE(50, offset); offset += 2;
 	character.writeUInt16LE(150, offset); offset += 2; // movement speed
 	character.writeUInt16LE(0, offset); offset += 2; // novice job
-	character.writeUInt16LE(2, offset); offset += 2; // hair
+	character.writeUInt16LE(data.head, offset); offset += 2; // hair
 	character.writeUInt16LE(0, offset); offset += 2; // weapon
 	character.writeUInt16LE(1, offset); offset += 2; // base level
 	character.writeUInt16LE(0, offset); offset += 2; // skill points
@@ -327,12 +350,12 @@ function acceptCharacterList() {
 	character.writeUInt16LE(0, offset); offset += 2; // shield
 	character.writeUInt16LE(0, offset); offset += 2; // accessory 2
 	character.writeUInt16LE(0, offset); offset += 2; // accessory 3
-	character.writeUInt16LE(0, offset); offset += 2; // hair palette
+	character.writeUInt16LE(data.headPal, offset); offset += 2; // hair palette
 	character.writeUInt16LE(0, offset); offset += 2; // body palette
-	writeString(character, offset, 24, 'Mock Novice'); offset += 24;
-	character.fill(1, offset, offset + 6); offset += 6; // base stats
-	character[offset++] = 0; // character slot
-	character[offset++] = 0; // hair color
+	writeString(character, offset, 24, data.name); offset += 24;
+	for (const stat of data.stats) character[offset++] = stat;
+	character[offset++] = data.slot; // character slot
+	character[offset++] = data.headPal; // hair color
 	character.writeUInt16LE(0, offset); offset += 2; // name changed
 	writeString(character, offset, 16, MAP_NAME); offset += 16;
 	character.writeUInt32LE(0, offset); offset += 4; // deletion time
@@ -344,13 +367,39 @@ function acceptCharacterList() {
 		throw new Error(`character block size mismatch: ${offset}`);
 	}
 
-	return variablePacket(0x6b, Buffer.concat([header, character]));
+	return character;
 }
 
-function zoneServerInfo() {
+function createCharacter(webSocket, account, id, packet) {
+	const nameBytes = packet.subarray(2, 26);
+	const end = nameBytes.indexOf(0);
+	const name = nameBytes.subarray(0, end < 0 ? 24 : end).toString('latin1');
+	const legacy = id === 0x67;
+	const slot = packet[legacy ? 32 : 26];
+	const headPal = packet.readInt16LE(legacy ? 33 : 27);
+	const head = packet.readInt16LE(legacy ? 35 : 29);
+	const stats = legacy ? Array.from(packet.subarray(26, 32)) : [1, 1, 1, 1, 1, 1];
+	let error = null;
+	if (slot >= CHARACTER_SLOTS || account.characters.some(entry => entry.slot === slot)) error = 3;
+	else if (!name.trim() || /[^\x20-\x7e]/.test(name)) error = 2;
+	else if (account.characters.some(entry => entry.name.toLowerCase() === name.toLowerCase())) error = 0;
+	else if (head < 2 || head > 26 || headPal < 0 || headPal > 9 ||
+	         stats.some(stat => stat < 1 || stat > 9)) error = 0xff;
+	if (error !== null) {
+		webSocket.send(Buffer.from([0x6e, 0, error]));
+		return;
+	}
+	const character = { id: account.nextCharacterId++, name, slot, head, headPal, stats };
+	account.characters.push(character);
+	// The client parses 0x6d as a size-zero packet using the remainder of the
+	// WebSocket message, so send exactly one character record in its own frame.
+	webSocket.send(staticPacket(0x6d, characterRecord(character)));
+}
+
+function zoneServerInfo(characterId = CHARACTER_ID) {
 	const packet = Buffer.alloc(28);
 	packet.writeUInt16LE(0x71, 0);
-	packet.writeUInt32LE(CHARACTER_ID, 2);
+	packet.writeUInt32LE(characterId, 2);
 	writeString(packet, 6, 16, MAP_NAME);
 	packet.writeUInt32LE(0x0100007f, 22);
 	packet.writeUInt16LE(5121, 26);
@@ -492,7 +541,10 @@ function revivePlayer(webSocket, session) {
 	session.playerSP = MAX_PLAYER_SP;
 	const payload = Buffer.alloc(6);
 	payload.writeUInt32LE(PLAYER_GID, 0);
-	webSocket.send(Buffer.concat([staticPacket(0x148, payload), statusChange(5, session.playerHP), statusChange(7, session.playerSP)]));
+	webSocket.send(Buffer.concat([
+		staticPacket(0x148, payload), statusChange(5, session.playerHP),
+		statusChange(7, session.playerSP), notifyEffect(PLAYER_GID, 77)
+	]));
 }
 
 function potionInventory(count) {
@@ -509,16 +561,21 @@ function usePotion(webSocket, session, packet) {
 	const index = packet.readUInt16LE(2);
 	const success = index === POTION_INDEX && packet.readUInt32LE(4) === PLAYER_GID &&
 	                session.playerHP > 0 && session.potionCount > 0;
+	let healed = 0;
 	if (success) {
 		session.potionCount--;
-		session.playerHP = Math.min(MAX_PLAYER_HP, session.playerHP + POTION_HEAL);
+		healed = Math.min(POTION_HEAL, MAX_PLAYER_HP - session.playerHP);
+		session.playerHP += healed;
 	}
 	const ack = Buffer.alloc(5);
 	ack.writeUInt16LE(index, 0);
 	ack.writeInt16LE(index === POTION_INDEX ? session.potionCount : 0, 2);
 	ack[4] = success ? 1 : 0;
 	const packets = [staticPacket(0xa8, ack)];
-	if (success) packets.push(statusChange(5, session.playerHP));
+	if (success) {
+		if (healed) packets.push(recovery(5, healed));
+		packets.push(statusChange(5, session.playerHP), notifyEffect(PLAYER_GID, 78));
+	}
 	webSocket.send(Buffer.concat(packets));
 }
 
@@ -633,14 +690,17 @@ function useSkill(webSocket, session, packet) {
 	session.playerSP -= cost;
 	const packets = [statusChange(7, session.playerSP)];
 	if (id === SKILL_FIRST_AID) {
-		session.playerHP = Math.min(MAX_PLAYER_HP, session.playerHP + 5);
+		const healed = Math.min(5, MAX_PLAYER_HP - session.playerHP);
+		session.playerHP += healed;
 		const payload = Buffer.alloc(13);
 		payload.writeUInt16LE(id, 0);
 		payload.writeInt16LE(level, 2);
 		payload.writeUInt32LE(PLAYER_GID, 4);
 		payload.writeUInt32LE(PLAYER_GID, 8);
 		payload[12] = 1;
-		packets.push(staticPacket(0x11a, payload), statusChange(5, session.playerHP));
+		packets.push(staticPacket(0x11a, payload));
+		if (healed) packets.push(recovery(5, healed));
+		packets.push(statusChange(5, session.playerHP));
 	}
 	else {
 		const damage = 30;
@@ -683,6 +743,22 @@ function sendMonsterName(webSocket, session, id) {
 	payload.writeUInt32LE(id, 0);
 	writeString(payload, 4, 24, monster.name);
 	webSocket.send(staticPacket(0x95, payload));
+}
+
+// RECOVERY increments client HP and shows a green number. Send an absolute
+// status update after it so client and server stay synchronized.
+function recovery(variable, amount) {
+	const payload = Buffer.alloc(4);
+	payload.writeInt16LE(variable, 0);
+	payload.writeInt16LE(amount, 2);
+	return staticPacket(0x13d, payload);
+}
+
+function notifyEffect(id, effect) {
+	const payload = Buffer.alloc(8);
+	payload.writeUInt32LE(id, 0);
+	payload.writeInt32LE(effect, 4);
+	return staticPacket(0x1f3, payload);
 }
 
 function statusChange(variable, amount) {
@@ -804,6 +880,8 @@ if (require.main === module) {
 
 module.exports = {
 	acceptCharacterList,
+	createMockAccount,
+	characterRecord,
 	acceptLogin,
 	acceptMapEntry,
 	attackMonster,

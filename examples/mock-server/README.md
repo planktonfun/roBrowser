@@ -3,7 +3,8 @@
 This development-only server implements the minimum login, character selection,
 map entry, walking, public chat echo, and basic monster combat packets used by
 the local demo. Monsters chase and attack nearby players. It is not a production
-server and does not persist accounts or character state.
+server and does not persist accounts or character state to disk. It uses one
+shared demo account, so connected clients see the same character roster.
 
 1. Install Node.js 18 or newer.
 2. From this directory, run `npm install` and then `npm start`.
@@ -15,7 +16,13 @@ connections on that WebSocket port. The example uses a local WebSocket URL for
 HTTP pages and the matching forwarded HTTPS port when served from GitHub
 Codespaces. In Codespaces, make port `9000` visible to the browser.
 
-The demo logs in automatically as `demo` / `demo`. Click a nearby monster to
+The demo logs in automatically as `demo` / `demo`. Select an empty character
+slot to create a novice with a name, hairstyle, and hair color. Names must use
+printable ASCII and be unique (case-insensitively); the mock has nine slots.
+The shared roster survives reconnects while the mock server is running, but
+resets when it restarts. Character deletion is not implemented.
+
+Click a nearby monster to
 attack; continuous attacks stop when you move, cancel the lock-on, or defeat
 the target. Hits show damage and play the client animation sounds; defeated
 monsters play their death animation before a replacement spawns. Monsters avoid
@@ -31,8 +38,12 @@ The mock grants level 1 Bash and First Aid. The default shortcut bar binds Bash
 (F1, then click an adjacent monster), First Aid (F2), and a red potion (F3).
 You can drag skills and items to other slots; changes last for the current map
 session only. Bash costs 8 SP and deals 30 damage; First Aid costs 3 SP and
-restores up to 5 HP. SP is restored on revival, but does not regenerate. Other
-skills and skill upgrades are not implemented.
+restores up to 5 HP. Bash uses a fallback hit animation and sound; First Aid,
+potions, and revival show recovery effects. Healing amounts appear as green
+numbers. Effects and sounds require the corresponding client settings and
+assets; a first effect can take longer to appear while its STR and textures
+load. SP is restored on revival, but does not regenerate. Other skills and
+skill upgrades are not implemented.
 
 Map assets are still loaded from the configured remote client, so an internet
 connection is required.

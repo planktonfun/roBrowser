@@ -146,6 +146,8 @@ define(['Utils/WebGL', 'Utils/gl-matrix', 'Core/Client'], function( WebGL, glMat
 		this.filename   = filename;
 		this.startTick  = tick;
 		this.position   = position;
+		this.waitingForAssets = false;
+		this.assetsReady = false;
 
 		// If can't render it, just remove it.
 		Client.loadFile( this.filename, null, function(){
@@ -203,13 +205,34 @@ define(['Utils/WebGL', 'Utils/gl-matrix', 'Core/Client'], function( WebGL, glMat
 		return function render( gl, tick )
 		{
 			var strFile, layer;
-			var i, keyIndex;
+			var i, j, keyIndex, hasMaterial;
 
 			strFile = Client.loadFile( this.filename );
 
-			// Not loaded yet
-			if (strFile === null) {
-				return;
+			// STR parsing and its textures load asynchronously. The viewer loops
+			// effects, but a one-shot map effect otherwise expires before its
+			// first texture arrives. Start its clock when it can actually draw.
+			if (!this.assetsReady) {
+				hasMaterial = false;
+				if (strFile) {
+					for (i = 0; i < strFile.layernum && !hasMaterial; i++) {
+						layer = strFile.layers[i];
+						for (j = 0; j < layer.materials.length; j++) {
+							if (layer.materials[j]) {
+								hasMaterial = true;
+								break;
+							}
+						}
+					}
+				}
+				if (!hasMaterial) {
+					this.waitingForAssets = true;
+					// Missing textures must not leave an effect alive forever.
+					if (tick - this.startTick > 15000) this.needCleanUp = true;
+					return;
+				}
+				if (this.waitingForAssets) this.startTick = Math.max(this.startTick, tick);
+				this.assetsReady = true;
 			}
 
 			keyIndex = (tick - this.startTick) / 1000 * strFile.fps;

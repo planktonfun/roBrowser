@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
 	acceptCharacterList,
+	createMockAccount,
 	acceptLogin,
 	acceptMapEntry,
 	attackMonster,
@@ -236,8 +237,14 @@ test('potion inventory and item-use requests heal, decrement and reject invalid 
 	assert.equal(messages[0].readUInt16LE(0), 0xa8);
 	assert.equal(messages[0].readUInt16LE(4), 1);
 	assert.equal(messages[0][6], 1);
-	assert.equal(messages[0].readUInt16LE(7), 0xb0);
-	assert.equal(messages[0].readInt32LE(11), 100);
+	assert.equal(messages[0].readUInt16LE(7), 0x13d);
+	assert.equal(messages[0].readInt16LE(9), 5);
+	assert.equal(messages[0].readInt16LE(11), 25);
+	assert.equal(messages[0].readUInt16LE(13), 0xb0);
+	assert.equal(messages[0].readInt32LE(17), 100);
+	assert.equal(messages[0].readUInt16LE(21), 0x1f3);
+	assert.equal(messages[0].readUInt32LE(23), 2_000_001);
+	assert.equal(messages[0].readInt32LE(27), 78);
 	session.playerHP = 0;
 	handlePacket(socket, session, 0x439, use);
 	assert.equal(messages[1][6], 0);
@@ -274,6 +281,9 @@ test('lethal monster attack sends death once, blocks actions, and permits reviva
 	assert.equal(messages[2].readUInt16LE(0), 0x148);
 	assert.equal(messages[2].readUInt32LE(2), 2_000_001);
 	assert.equal(messages[2].readUInt16LE(8), 0xb0);
+	assert.equal(messages[2].readUInt16LE(24), 0x1f3);
+	assert.equal(messages[2].readUInt32LE(26), 2_000_001);
+	assert.equal(messages[2].readInt32LE(30), 77);
 	assert.equal(packetLength('map', 0xb2, Buffer.alloc(3), 0), 3);
 	assert.equal(packetLength('map', 0x292, Buffer.alloc(2), 0), 2);
 });
@@ -371,6 +381,11 @@ test('first aid heals self and invalid skills or targets fail without consuming 
 	assert.equal(session.playerHP, 95);
 	assert.equal(session.playerSP, 7);
 	assert.equal(messages[0].readUInt16LE(8), 0x11a);
+	assert.equal(messages[0].readUInt16LE(23), 0x13d);
+	assert.equal(messages[0].readInt16LE(25), 5);
+	assert.equal(messages[0].readInt16LE(27), 5);
+	assert.equal(messages[0].readUInt16LE(29), 0xb0);
+	assert.equal(messages[0].readInt32LE(33), 95);
 	request.writeUInt16LE(5, 4);
 	request.writeUInt32LE(monster.id, 6);
 	handlePacket(socket, session, 0x83c, request);
@@ -387,4 +402,186 @@ test('first aid heals self and invalid skills or targets fail without consuming 
 	handlePacket(socket, session, 0x83c, request);
 	assert.equal(session.playerSP, 7);
 	assert.equal(session.playerHP, 0);
+});
+
+test('mock skills use renderable client effect mappings', () => {
+	const fs = require('node:fs');
+	const vm = require('node:vm');
+	const path = require('node:path');
+	let effects;
+	const ids = { SM_BASH: 5, NV_FIRSTAID: 142 };
+	const code = fs.readFileSync(path.join(__dirname, '../../src/DB/Skills/SkillEffect.js'), 'utf8');
+	vm.runInNewContext(code, { define: (deps, factory) => { effects = factory(ids); } });
+	assert.equal(effects[5].effectId, 16);
+	assert.equal(effects[5].hitEffectId, 147);
+	assert.equal(effects[142].effectId, 78);
+});
+
+test('healing at full HP does not display a recovery number or change HP', () => {
+	const session = { role: 'map', playerHP: 100, playerSP: 50, potionCount: 1, monsters: new Map() };
+	const messages = [];
+	const socket = { readyState: 1, send: packet => messages.push(packet) };
+	const potion = Buffer.alloc(8);
+	potion.writeUInt16LE(2, 2);
+	potion.writeUInt32LE(2_000_001, 4);
+	handlePacket(socket, session, 0x439, potion);
+	assert.equal(messages[0].readUInt16LE(7), 0xb0);
+	assert.equal(messages[0].readUInt16LE(15), 0x1f3);
+	const skill = Buffer.alloc(10);
+	skill.writeInt16LE(1, 2);
+	skill.writeUInt16LE(142, 4);
+	skill.writeUInt32LE(2_000_001, 6);
+	handlePacket(socket, session, 0x83c, skill);
+	assert.equal(messages[1].readUInt16LE(23), 0xb0);
+	assert.equal(session.playerHP, 100);
+});
+
+test('one-shot STR effects wait for the file and textures before starting', () => {
+	const fs = require('node:fs');
+	const vm = require('node:vm');
+	const path = require('node:path');
+	let StrEffect;
+	let loaded = null;
+	const Client = { loadFile: () => loaded };
+	const glMatrix = { mat4: { create: () => new Float32Array(16) } };
+	const code = fs.readFileSync(path.join(__dirname, '../../src/Renderer/Effects/StrEffect.js'), 'utf8');
+	vm.runInNewContext(code, { define: (dependencies, factory) => { StrEffect = factory({}, glMatrix, Client); } });
+	const effect = new StrEffect('data/texture/effect/recovery.str', [0, 0, 0], 100);
+	const frames = [];
+	effect.renderAnimation = (gl, material, animation) => frames.push(material);
+	effect.render({}, 100);
+	const layer = { materials: [undefined], anikeynum: 1, animations: [{
+		frame: 0, type: 0, srcalpha: 1, destalpha: 1, angle: 0, aniframe: 0,
+		color: [1, 1, 1, 1], pos: [0, 0], uv: Array(8).fill(0), xy: Array(8).fill(0)
+	}] };
+	loaded = { fps: 10, maxKey: 5, layernum: 1, layers: [layer] };
+	effect.render({}, 2000);
+	assert.ok(!effect.needCleanUp);
+	assert.equal(frames.length, 0);
+	layer.materials[0] = 'texture';
+	effect.render({}, 3000);
+	assert.equal(effect.startTick, 3000);
+	assert.deepEqual(frames, ['texture']);
+	assert.ok(!effect.needCleanUp);
+	effect.render({}, 3600);
+	assert.equal(effect.needCleanUp, true);
+
+	// Cached effects keep their requested future start time.
+	const scheduled = new StrEffect('cached.str', [0, 0, 0], 5000);
+	scheduled.renderAnimation = () => frames.push('scheduled');
+	scheduled.render({}, 4000);
+	assert.equal(scheduled.startTick, 5000);
+	assert.equal(frames.length, 1);
+	scheduled.render({}, 5000);
+	assert.equal(frames[1], 'scheduled');
+
+	// A permanently missing texture cannot leak an effect indefinitely.
+	loaded = null;
+	const missing = new StrEffect('missing.str', [0, 0, 0], 0);
+	missing.render({}, 15001);
+	assert.equal(missing.needCleanUp, true);
+});
+
+
+function makeCharacterRequest(name, slot, head, color, legacy = false) {
+	const packet = Buffer.alloc(legacy ? 37 : 31);
+	packet.writeUInt16LE(legacy ? 0x67 : 0x970, 0);
+	packet.write(name, 2, 24, 'ascii');
+	if (legacy) packet.set([2, 3, 4, 5, 6, 7], 26);
+	const offset = legacy ? 32 : 26;
+	packet[offset] = slot;
+	packet.writeInt16LE(color, offset + 1);
+	packet.writeInt16LE(head, offset + 3);
+	return packet;
+}
+
+test('character creation packets build selectable roster entries that survive reconnect', () => {
+	const account = createMockAccount();
+	const session = { role: 'character', account };
+	const messages = [];
+	const socket = { send: packet => messages.push(packet) };
+	const request = makeCharacterRequest('Alice', 1, 8, 3);
+	assert.equal(packetLength('character', 0x970, request, 0), 31);
+	handlePacket(socket, session, 0x970, request);
+	assert.equal(messages.length, 1);
+	const response = messages[0];
+	assert.equal(response.length, 146);
+	assert.equal(response.readUInt16LE(0), 0x6d);
+	assert.equal(response.readUInt32LE(2), 2_000_003);
+	assert.equal(response.readUInt16LE(60), 8);
+	assert.equal(response.readUInt16LE(76), 3);
+	assert.equal(response.subarray(80, 104).toString('ascii').replace(/\0+$/, ''), 'Alice');
+	assert.equal(response[110], 1);
+	assert.deepEqual([...response.subarray(104, 110)], [1, 1, 1, 1, 1, 1]);
+
+	// A new character connection reads the same account roster.
+	const reconnect = { role: 'character', account };
+	handlePacket(socket, reconnect, 0x65, Buffer.alloc(17));
+	const roster = messages[2];
+	assert.equal(roster.readUInt16LE(0), 0x6b);
+	assert.equal(roster.length, 27 + 2 * 144);
+	assert.deepEqual(roster.subarray(27 + 144), response.subarray(2));
+	handlePacket(socket, reconnect, 0x66, Buffer.from([0x66, 0, 1]));
+	assert.equal(messages[3].readUInt16LE(0), 0x71);
+	assert.equal(messages[3].readUInt32LE(2), 2_000_003);
+	handlePacket(socket, reconnect, 0x66, Buffer.from([0x66, 0, 8]));
+	assert.equal(messages[4].readUInt16LE(0), 0x6c);
+});
+
+test('legacy creation uses supplied stats and rejects invalid or duplicate entries', () => {
+	const account = createMockAccount();
+	const session = { role: 'character', account };
+	const messages = [];
+	const socket = { send: packet => messages.push(packet) };
+	const legacy = makeCharacterRequest('Legacy', 2, 5, 2, true);
+	assert.equal(packetLength('character', 0x67, legacy, 0), 37);
+	handlePacket(socket, session, 0x67, legacy);
+	assert.equal(messages[0].readUInt16LE(0), 0x6d);
+	assert.deepEqual([...messages[0].subarray(104, 110)], [2, 3, 4, 5, 6, 7]);
+	const cases = [
+		[makeCharacterRequest('legacy', 3, 2, 0), 0],
+		[makeCharacterRequest('New', 2, 2, 0), 3],
+		[makeCharacterRequest('New', 9, 2, 0), 3],
+		[makeCharacterRequest('', 3, 2, 0), 2],
+		[makeCharacterRequest('BadHair', 3, 99, 0), 255]
+	];
+	for (const [packet, error] of cases) {
+		handlePacket(socket, session, 0x970, packet);
+		assert.deepEqual(messages.at(-1), Buffer.from([0x6e, 0, error]));
+	}
+	assert.equal(account.characters.length, 2);
+	assert.equal(account.nextCharacterId, 2_000_004);
+});
+
+test('client character-info parser reads a standalone creation response', () => {
+	const fs = require('node:fs');
+	const vm = require('node:vm');
+	const path = require('node:path');
+	let packetver;
+	const source = fs.readFileSync(path.join(__dirname, '../../src/Network/PacketVerManager.js'), 'utf8');
+	vm.runInNewContext(source, { console, define: (deps, factory) => { packetver = factory({ get: () => null }); } });
+	packetver.value = 20131223;
+	const account = createMockAccount();
+	const messages = [];
+	const socket = { send: packet => messages.push(packet) };
+	handlePacket(socket, { role: 'character', account }, 0x970, makeCharacterRequest('Reader', 4, 8, 3));
+	const data = messages[0];
+	const reader = {
+		length: data.length, offset: 2,
+		tell() { return this.offset; },
+		readULong() { const v = data.readUInt32LE(this.offset); this.offset += 4; return v; },
+		readLong() { const v = data.readInt32LE(this.offset); this.offset += 4; return v; },
+		readShort() { const v = data.readInt16LE(this.offset); this.offset += 2; return v; },
+		readUShort() { const v = data.readUInt16LE(this.offset); this.offset += 2; return v; },
+		readUChar() { return data[this.offset++]; },
+		readString(n) { return this.readBinaryString(n); },
+		readBinaryString(n) { const v = data.subarray(this.offset, this.offset + n).toString('ascii').replace(/\0.*$/, ''); this.offset += n; return v; }
+	};
+	const result = packetver.parseCharInfo(reader, 0);
+	assert.equal(result.length, 1);
+	assert.equal(result[0].name, 'Reader');
+	assert.equal(result[0].CharNum, 4);
+	assert.equal(result[0].head, 8);
+	assert.equal(result[0].headpalette, 3);
+	assert.equal(reader.tell(), data.length);
 });

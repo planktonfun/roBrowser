@@ -15,6 +15,16 @@ define(['./SkillConst'], function( SK )
 
 	var SkillEffect = {};
 
+	// The original Bash impact effect is not implemented by EffectTable yet.
+	// Pair its sound with an existing physical hit animation as a fallback.
+	SkillEffect[SK.SM_BASH] = {
+		effectId: 16,
+		hitEffectId: 147
+	};
+
+	SkillEffect[SK.NV_FIRSTAID] = {
+		effectId: 78 // recovery animation
+	};
 
 	SkillEffect[SK.SM_PROVOKE] = {
 		effectId: 67

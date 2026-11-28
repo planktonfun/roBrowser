@@ -183,3 +183,157 @@ test('shared host synchronizes player presence, movement, chat and map transitio
 	one.host.close(); two.host.close(); three.host.close();
 	one.gateway.close(); two.gateway.close(); three.gateway.close();
 });
+
+test('same-map players share monster damage, kills and loot, even if the killer leaves', async () => {
+	const { createWorld } = require('./peer-world');
+	const { packMove } = require('./core');
+	const world = createWorld();
+	const one = pair(world), two = pair(world), three = pair(world);
+	const a = connect(one, 5121), b = connect(two, 5121), c = connect(three, 5121);
+	function enter(link, player) {
+		const req = Buffer.alloc(19); req.writeUInt16LE(0x22d); req.writeUInt32LE(2000002, 6);
+		player.socket.send(req); link.flush();
+		player.socket.send(Buffer.from([0x7d, 0])); link.flush();
+	}
+	function move(link, player, x, y) {
+		const req = Buffer.alloc(5); req.writeUInt16LE(0x437); packMove(req, 2, x, y);
+		player.socket.send(req); link.flush();
+	}
+	function attack(link, player, id) {
+		const req = Buffer.alloc(7); req.writeUInt16LE(0x369); req.writeUInt32LE(id, 2);
+		player.socket.send(req); link.flush();
+	}
+	enter(one, a); enter(two, b); one.flush();
+	const bufferA = a.received[2], bufferB = b.received[2];
+	const marker = Buffer.from([0x78, 0, 5]);
+	const offsetA = bufferA.indexOf(marker), offsetB = bufferB.indexOf(marker);
+	assert.ok(offsetA >= 0 && offsetB >= 0);
+	const monsterId = bufferA.readUInt32LE(offsetA + 3);
+	assert.equal(bufferB.readUInt32LE(offsetB + 3), monsterId);
+	move(one, a, 152, 150); move(two, b, 152, 150); one.flush(); two.flush();
+	attack(one, a, monsterId); two.flush();
+	let hit = b.received.at(-1);
+	assert.equal(hit.readUInt16LE(0), 0x8a);
+	assert.equal(hit.readUInt32LE(6), monsterId);
+	assert.equal(hit.readUInt16LE(29), 0x977);
+	assert.equal(hit.readUInt32LE(35), 40);
+	attack(one, a, monsterId); two.flush();
+	assert.equal(b.received.at(-1).readUInt32LE(35), 20);
+	attack(two, b, monsterId); one.flush();
+	assert.equal(a.received.at(-1).readUInt32LE(35), 0);
+	const extra = a.received.length;
+	attack(one, a, monsterId); two.flush();
+	assert.equal(a.received.length, extra); // already dead; no second reward/drop
+	// Killer travels away before death animation ends. The drop belongs to the map.
+	const travel = Buffer.alloc(7); travel.writeUInt16LE(0x90); travel.writeUInt32LE(5000002, 2);
+	b.socket.send(travel); two.flush(); one.flush();
+	b.socket.send(Buffer.from([0x7d, 0])); two.flush();
+	await new Promise(resolve => setTimeout(resolve, 650));
+	one.flush(); two.flush();
+	const dropPacket = a.received.find(p => p.length === 24 && p.readUInt16LE(0) === 0x80 && p.readUInt16LE(7) === 0x9e);
+	assert.ok(dropPacket);
+	const dropId = dropPacket.readUInt32LE(9);
+	assert.equal(b.received.some(p => p.length === 24 && p.readUInt16LE(0) === 0x80 && p.readUInt16LE(7) === 0x9e && p.readUInt32LE(9) === dropId), false);
+	enter(three, c); one.flush();
+	const lateSnapshot = c.received[2];
+	const dropMarker = Buffer.alloc(6); dropMarker.writeUInt16LE(0x9e); dropMarker.writeUInt32LE(dropId, 2);
+	assert.notEqual(lateSnapshot.indexOf(dropMarker), -1);
+	const pickup = Buffer.alloc(6); pickup.writeUInt16LE(0x7e4); pickup.writeUInt32LE(dropId, 2);
+	a.socket.send(pickup); one.flush(); three.flush();
+	const aResult = a.received.at(-1);
+	assert.equal(aResult.readUInt16LE(0), 0xa0);
+	assert.equal(aResult[22], 0);
+	const other = c.received.at(-1);
+	assert.equal(other.readUInt16LE(0), 0x8a);
+	assert.equal(other.readUInt16LE(29), 0xa1);
+	c.socket.send(pickup); three.flush();
+	assert.equal(c.received.at(-1)[22], 1); // no duplicate inventory grant
+	one.host.close(); two.host.close(); three.host.close();
+	one.gateway.close(); two.gateway.close(); three.gateway.close();
+});
+
+test('shared AI chooses one nearby player and broadcasts its movement and attack', () => {
+	const { createWorld } = require('./peer-world');
+	const { packMove } = require('./core');
+	const world = createWorld(), one = pair(world), two = pair(world);
+	const a = connect(one, 5121), b = connect(two, 5121);
+	function enter(link, player) {
+		const req = Buffer.alloc(19); req.writeUInt16LE(0x22d); req.writeUInt32LE(2000002, 6);
+		player.socket.send(req); link.flush(); player.socket.send(Buffer.from([0x7d,0])); link.flush();
+	}
+	enter(one, a); enter(two, b); one.flush();
+	const snapshot = a.received[2];
+	const offset = snapshot.indexOf(Buffer.from([0x78, 0, 5]));
+	const monsterId = snapshot.readUInt32LE(offset + 3);
+	const move = Buffer.alloc(5); move.writeUInt16LE(0x437); packMove(move, 2, 152, 150);
+	a.socket.send(move); one.flush(); two.flush();
+	const countA = a.received.length, countB = b.received.length;
+	world.tick('prontera.gat'); one.flush(); two.flush();
+	const damageA = a.received.slice(countA).find(p => p.readUInt16LE(0) === 0x8a && p.readUInt32LE(2) === monsterId);
+	const damageB = b.received.slice(countB).find(p => p.readUInt16LE(0) === 0x8a && p.readUInt32LE(2) === monsterId);
+	assert.ok(damageA && damageB);
+	assert.equal(damageA.readUInt32LE(6), 2000001); // target sees own account ID
+	assert.equal(damageB.readUInt32LE(6), 6000000); // observer sees peer entity ID
+	assert.equal(damageA.readUInt16LE(29), 0xb0);
+	one.host.close(); two.host.close(); one.gateway.close(); two.gateway.close();
+});
+
+test('Bash damage and monster health are shared and included in late-join snapshots', () => {
+	const { createWorld } = require('./peer-world');
+	const { packMove } = require('./core');
+	const world = createWorld(), one = pair(world), two = pair(world), late = pair(world);
+	const a = connect(one, 5121), b = connect(two, 5121), c = connect(late, 5121);
+	function enter(link, player) {
+		const req = Buffer.alloc(19); req.writeUInt16LE(0x22d); req.writeUInt32LE(2000002, 6);
+		player.socket.send(req); link.flush(); player.socket.send(Buffer.from([0x7d,0])); link.flush();
+	}
+	enter(one, a); enter(two, b); one.flush();
+	const snapshot = a.received[2];
+	const monsterId = snapshot.readUInt32LE(snapshot.indexOf(Buffer.from([0x78, 0, 5])) + 3);
+	const move = Buffer.alloc(5); move.writeUInt16LE(0x437); packMove(move, 2, 152, 150);
+	a.socket.send(move); one.flush(); two.flush();
+	const skill = Buffer.alloc(10); skill.writeUInt16LE(0x83c); skill.writeInt16LE(1, 2); skill.writeUInt16LE(5, 4); skill.writeUInt32LE(monsterId, 6);
+	a.socket.send(skill); one.flush(); two.flush();
+	const hit = b.received.at(-1);
+	assert.equal(hit.readUInt16LE(0), 0x114);
+	assert.equal(hit.readUInt32LE(4), 6000000);
+	assert.equal(hit.readUInt32LE(8), monsterId);
+	assert.equal(hit.readInt16LE(24), 30);
+	assert.equal(hit.readUInt16LE(31), 0x977);
+	assert.equal(hit.readUInt32LE(37), 30);
+	enter(late, c);
+	const lateSnapshot = c.received[2];
+	const monsterMarker = Buffer.alloc(7); monsterMarker.writeUInt16LE(0x78); monsterMarker[2] = 5; monsterMarker.writeUInt32LE(monsterId, 3);
+	const index = lateSnapshot.indexOf(monsterMarker);
+	assert.ok(index >= 0);
+	assert.equal(lateSnapshot.readUInt16LE(index + 55), 0x977);
+	assert.equal(lateSnapshot.readUInt32LE(index + 61), 30);
+	one.host.close(); two.host.close(); late.host.close();
+	one.gateway.close(); two.gateway.close(); late.gateway.close();
+});
+
+test('shared monster respawns once for all players after the killer disconnects', async () => {
+	const { createWorld } = require('./peer-world');
+	const { packMove } = require('./core');
+	const world = createWorld(), one = pair(world), two = pair(world);
+	const a = connect(one, 5121), b = connect(two, 5121);
+	function enter(link, player) {
+		const req = Buffer.alloc(19); req.writeUInt16LE(0x22d); req.writeUInt32LE(2000002, 6);
+		player.socket.send(req); link.flush(); player.socket.send(Buffer.from([0x7d,0])); link.flush();
+	}
+	enter(one, a); enter(two, b); one.flush();
+	const snapshot = a.received[2];
+	const id = snapshot.readUInt32LE(snapshot.indexOf(Buffer.from([0x78,0,5])) + 3);
+	const move = Buffer.alloc(5); move.writeUInt16LE(0x437); packMove(move, 2, 152, 150);
+	a.socket.send(move); one.flush();
+	const attack = Buffer.alloc(7); attack.writeUInt16LE(0x369); attack.writeUInt32LE(id, 2);
+	for (let i = 0; i < 3; i++) { a.socket.send(attack); one.flush(); }
+	a.socket.close(); one.flush(); two.flush();
+	await new Promise(resolve => setTimeout(resolve, 5750));
+	two.flush();
+	const respawns = b.received.filter(p => p.length === 69 && p.readUInt16LE(0) === 0x78 && p[2] === 5 && p.readUInt32LE(3) >= 7000000);
+	assert.equal(respawns.length, 1);
+	assert.equal(respawns[0].readUInt16LE(55), 0x977);
+	assert.equal(respawns[0].readUInt32LE(61), 60);
+	one.host.close(); two.host.close(); one.gateway.close(); two.gateway.close();
+});

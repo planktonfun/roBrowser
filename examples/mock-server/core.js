@@ -196,7 +196,7 @@ function handlePacket(webSocket, session, id, packet) {
 					skillList(session),
 					shortcutList(session.shortcuts),
 					...spawnDemoActors(session),
-					...spawnMonsters(session)
+					...(session.world ? session.world.prepare(session, MAPS[session.mapName]) : spawnMonsters(session))
 				]));
 				startMonsterAI(webSocket, session);
 				if (session.world) session.world.join(session, webSocket);
@@ -546,7 +546,8 @@ function travelMap(webSocket, session) {
 	session.mapGeneration = (session.mapGeneration || 0) + 1;
 	session.mapName = session.mapName === 'payon.gat' ? MAP_NAME : 'payon.gat';
 	session.position = session.world ? session.world.spawnPosition(MAPS[session.mapName], session.worldId) : MAPS[session.mapName].slice();
-	session.monsters.clear();
+	if (session.world) session.monsters = new Map();
+	else session.monsters.clear();
 	session.groundItems = new Map();
 	session.demoActors.clear();
 	const payload = Buffer.alloc(20);
@@ -684,34 +685,40 @@ function monsterTick(webSocket, session) {
 			}
 		}
 		else if (distance <= 1 && session.playerHP > 0) {
-			const damage = Math.min(5, session.playerHP);
-			session.playerHP -= damage;
-			packets.push(entityAction(monster.id, PLAYER_GID, damage, 0), statusChange(5, session.playerHP));
-			if (!session.playerHP) {
-				session.sitting = false;
-				stopAttacking(session);
-				clearTimeout(session.moveTimer);
-				session.moveTimer = null;
-				// The final hurt animation is delayed by attackMT on the client.
-				session.deathTimer = setTimeout(() => {
-					session.deathTimer = null;
-					if (webSocket.readyState === 1 && session.playerHP === 0) {
-						webSocket.send(vanish(PLAYER_GID));
-						if (session.world) session.world.death(session);
-					}
-				}, ATTACK_DELAY_MS + 100);
-				unref(session.deathTimer);
-				break;
-			}
+			packets.push(...monsterHit(webSocket, session, monster));
+			if (!session.playerHP) break;
 		}
 	}
 	if (packets.length) webSocket.send(Buffer.concat(packets));
 }
 
+// Apply one authoritative monster hit to a player. The returned packets are
+// private to that player; the shared world sends a translated action to others.
+function monsterHit(webSocket, session, monster) {
+	if (session.playerHP <= 0) return [];
+	const damage = Math.min(5, session.playerHP);
+	session.playerHP -= damage;
+	if (!session.playerHP) {
+		session.sitting = false;
+		stopAttacking(session);
+		clearTimeout(session.moveTimer);
+		session.moveTimer = null;
+		session.deathTimer = setTimeout(() => {
+			session.deathTimer = null;
+			if (webSocket.readyState === 1 && session.playerHP === 0) {
+				webSocket.send(vanish(PLAYER_GID));
+				if (session.world) session.world.death(session);
+			}
+		}, ATTACK_DELAY_MS + 100);
+		unref(session.deathTimer);
+	}
+	return [entityAction(monster.id, PLAYER_GID, damage, 0), statusChange(5, session.playerHP)];
+}
+
 function startMonsterAI(webSocket, session) {
 	if (session.monsterTimer) return;
 	session.monsterTimer = setInterval(() => {
-		monsterTick(webSocket, session);
+		if (!session.world) monsterTick(webSocket, session);
 		botTick(webSocket, session);
 	}, 1000);
 	unref(session.monsterTimer);
@@ -782,7 +789,7 @@ function attackMonster(webSocket, session, target) {
 	const damage = 20 + ((session.progress && session.progress.stats[0]) || 1) - 1;
 	monster.hp = Math.max(0, monster.hp - damage);
 	const packets = [entityAction(PLAYER_GID, monster.id, damage, 0), monsterHP(monster)];
-	if (session.world) session.world.action(session, 0);
+	if (session.world) session.world.monsterAttack(session, monster, damage);
 	if (!monster.hp) packets.push(...awardExperience(session));
 	webSocket.send(Buffer.concat(packets));
 
@@ -795,6 +802,10 @@ function attackMonster(webSocket, session, target) {
 }
 
 function removeDefeatedMonster(webSocket, session, monster) {
+	if (session.world) {
+		session.world.monsterKilled(session, monster);
+		return;
+	}
 	// Let the hit land before the death animation replaces the hurt animation.
 	const generation = session.mapGeneration;
 	session.monsters.delete(monster.id);
@@ -958,7 +969,7 @@ function pickupItem(webSocket, session, id) {
 		if (session.progress) session.progress.potionCount = session.potionCount;
 		session.groundItems.delete(id);
 		packets.push(entityAction(PLAYER_GID, id, 0, 1), itemDisappear(id));
-		if (session.world) session.world.action(session, 1);
+		if (session.world) session.world.pickedUp(session, id);
 	}
 	webSocket.send(Buffer.concat(packets));
 }
@@ -1027,7 +1038,7 @@ function useSkill(webSocket, session, packet) {
 	session.sitting = false;
 	session.playerSP -= cost;
 	const packets = [statusChange(7, session.playerSP)];
-	if (session.world) session.world.skill(session, id, level);
+	if (session.world && id === SKILL_FIRST_AID) session.world.skill(session, id, level);
 	if (id === SKILL_FIRST_AID) {
 		const healed = Math.min(5, maxHP(session) - session.playerHP);
 		session.playerHP += healed;
@@ -1044,6 +1055,7 @@ function useSkill(webSocket, session, packet) {
 	else {
 		const damage = 20 + 10 * level;
 		monster.hp = Math.max(0, monster.hp - damage);
+		if (session.world) session.world.skill(session, id, level, monster, damage);
 		const payload = Buffer.alloc(29);
 		payload.writeUInt16LE(id, 0);
 		payload.writeUInt32LE(PLAYER_GID, 2);
@@ -1229,15 +1241,19 @@ module.exports = {
 	entityAction,
 	handlePacket,
 	monsterEntry,
+	monsterHP,
+	monsterHit,
+	spawnMonsters,
+	itemDisappear,
+	groundItem,
+	findSpawnPosition,
 	stopMove,
 	staticPacket,
 	variablePacket,
 	monsterMove,
 	monsterTick,
-	findSpawnPosition,
 	getProgress,
 	awardExperience,
-	groundItem,
 	defaultShortcuts,
 	skillList,
 	shortcutList,

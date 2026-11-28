@@ -61,6 +61,8 @@ function(
 	 */
 	MapViewer.spot = Session.Entity = new Entity();
 
+	MapViewer.monsters = [];
+
 
 	/**
 	 * @var {HTMLElement} <select>
@@ -219,6 +221,7 @@ function(
 		MapViewer.spot.position[2] = Altitude.getCellHeight( MapViewer.spot.position[0], MapViewer.spot.position[1] );
 		MapViewer.spot.display.load = MapViewer.spot.display.TYPE.COMPLETE;
 		EntityManager.add( MapViewer.spot );
+		MapViewer.addMonsters();
 
 		Camera.setTarget( MapViewer.spot );
 		Camera.init();
@@ -226,6 +229,103 @@ function(
 		Camera.altitudeTo = -200;
 		Camera.zoomFinal  =  200;
 	};
+
+	MapViewer.addMonsters = function addMonsters()
+	{
+		var monsters = [
+			{ job: 1002, name: 'Poring' },
+			{ job: 1007, name: 'Fabre' },
+			{ job: 1113, name: 'Drops' }
+		];
+		var offsets = [
+			[ 1,  0],
+			[ 0,  1],
+			[-1,  0],
+			[ 0, -1]
+		];
+		var i, j, position, entity;
+
+		MapViewer.monsters.length = 0;
+
+		for (i = 0; i < monsters.length; ++i) {
+			for (j = 0; j < offsets.length; ++j) {
+				position = findWalkableCell(
+					MapViewer.spot.position[0] + offsets[j][0],
+					MapViewer.spot.position[1] + offsets[j][1]
+				);
+
+				if (position) {
+					break;
+				}
+			}
+
+			if (!position) {
+				continue;
+			}
+
+			entity = new Entity();
+			entity.set({
+				GID:    9000000 + i,
+				sex:    0,
+				job:    monsters[i].job,
+				name:   monsters[i].name,
+				PosDir: [position[0], position[1], 0]
+			});
+			entity.display.load = entity.display.TYPE.COMPLETE;
+			entity.onMouseDown = function(){ return false; };
+			entity.onFocus = function(){ return false; };
+			entity.onFocusEnd = function(){
+				this.display.display = false;
+				this.display.remove();
+			};
+
+			MapViewer.monsters.push(entity);
+			EntityManager.add(entity);
+		}
+	};
+
+
+	function findWalkableCell( x, y )
+	{
+		var radius, dx, dy, cellX, cellY, i;
+
+		for (radius = 0; radius <= 3; ++radius) {
+			for (dy = -radius; dy <= radius; ++dy) {
+				for (dx = -radius; dx <= radius; ++dx) {
+					if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) {
+						continue;
+					}
+
+					cellX = Math.floor(x) + dx;
+					cellY = Math.floor(y) + dy;
+
+					if (cellX < 0 || cellX >= Altitude.width ||
+					    cellY < 0 || cellY >= Altitude.height ||
+					    !(Altitude.getCellType(cellX, cellY) & Altitude.TYPE.WALKABLE)) {
+						continue;
+					}
+
+					if (cellX === Math.round(MapViewer.spot.position[0]) &&
+					    cellY === Math.round(MapViewer.spot.position[1])) {
+						continue;
+					}
+
+					for (i = 0; i < MapViewer.monsters.length; ++i) {
+						if (cellX === Math.round(MapViewer.monsters[i].position[0]) &&
+						    cellY === Math.round(MapViewer.monsters[i].position[1])) {
+							break;
+						}
+					}
+
+					if (i === MapViewer.monsters.length) {
+						return [cellX, cellY];
+					}
+				}
+			}
+		}
+
+		return null;
+	}
 
 
 	/**

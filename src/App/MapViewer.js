@@ -34,7 +34,7 @@ require({
 	 'Core/Configs', 'Core/Client', 'Core/Thread',
 	 'Audio/BGM',
 	 'Engine/SessionStorage',
-	 'Renderer/Renderer', 'Renderer/MapRenderer', 'Renderer/Camera', 'Renderer/Map/Altitude', 'Renderer/Entity/Entity',
+	 'Renderer/Renderer', 'Renderer/MapRenderer', 'Renderer/Camera', 'Renderer/Map/Altitude', 'Renderer/Entity/Entity', 'Renderer/EntityManager',
 	 'Controls/MouseEventHandler', 'Controls/MapControl',
 	 'UI/Components/Intro/Intro'],
 
@@ -43,7 +43,7 @@ function(
 	Configs, Client, Thread,
 	BGM,
 	Session,
-	Renderer, MapRenderer, Camera, Altitude, Entity,
+	Renderer, MapRenderer, Camera, Altitude, Entity, EntityManager,
 	Mouse, MapControl,
 	Intro
 ) {
@@ -208,9 +208,17 @@ function(
 			document.body.appendChild( MapViewer.dropDown );
 		}
 
+		MapViewer.spot.set({
+			sex:  0,
+			job:  0,
+			head: 2,
+			name: 'Map Viewer'
+		});
 		MapViewer.spot.position[0] = Altitude.width  >> 1;
 		MapViewer.spot.position[1] = Altitude.height >> 1;
 		MapViewer.spot.position[2] = Altitude.getCellHeight( MapViewer.spot.position[0], MapViewer.spot.position[1] );
+		MapViewer.spot.display.load = MapViewer.spot.display.TYPE.COMPLETE;
+		EntityManager.add( MapViewer.spot );
 
 		Camera.setTarget( MapViewer.spot );
 		Camera.init();
@@ -226,9 +234,12 @@ function(
 	MapViewer.onMouseDown = function OnMouseDown()
 	{
 		if (Mouse.world.x > -1 && Mouse.world.y > -1) {
-			MapViewer.spot.position[0] = Mouse.world.x;
-			MapViewer.spot.position[1] = Mouse.world.y;
-			MapViewer.spot.position[2] = Mouse.world.z;
+			MapViewer.spot.walkTo(
+				MapViewer.spot.position[0],
+				MapViewer.spot.position[1],
+				Mouse.world.x,
+				Mouse.world.y
+			);
 		}
 	};
 

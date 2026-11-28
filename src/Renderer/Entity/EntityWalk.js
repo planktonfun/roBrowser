@@ -36,7 +36,7 @@ define( function( require )
 	{
 		this.speed =  150;
 		this.tick  =  0;
-		this.path  =  new Int16Array(32*2);
+		this.path  =  new Int16Array(33*2);
 		this.pos   =  new Float32Array(3);
 		this.onEnd = null;
 		this.index =  0;
@@ -55,9 +55,15 @@ define( function( require )
 	 */
 	function walkTo( from_x, from_y, to_x, to_y, range )
 	{
-		var path  = this.walk.path;
-		var total = PathFinding.search( from_x | 0, from_y | 0, to_x | 0, to_y | 0, range || 0, path);
+		var path     = this.walk.path;
+		var nextPath = [];
+		var total    = PathFinding.search( from_x | 0, from_y | 0, to_x | 0, to_y | 0, range || 0, nextPath);
 
+		if (total > path.length / 2) {
+			return;
+		}
+
+		path.set(nextPath.slice(0, total * 2));
 		this.walk.index =     1 * 2; // skip first index
 		this.walk.total = total * 2;
 

@@ -288,7 +288,7 @@ define(function(require)
 		element.find('.spcost').text(skill.spcost);
 
 		element.removeClass('active passive disabled');
-		element.addClass(!skill.level ? 'disabled' : skill.type ? 'active' : 'passive');
+		element.addClass(!skill.level ? 'disabled' : target.type ? 'active' : 'passive');
 
 		if (skill.upgradable && _points) {
 			element.find('.levelup').show();

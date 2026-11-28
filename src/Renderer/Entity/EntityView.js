@@ -253,6 +253,12 @@ define(function( require )
 			var _this = this;
 			var _val  = val;
 
+			// Attack sounds are selected even for an unarmed character, and must
+			// not depend on an asynchronous weapon sprite load succeeding.
+			if (type === 'weapon') {
+				this.sound.attackFile = DB.getWeaponSound(Math.max(0, val));
+			}
+
 			// Nothing to load
 			if (val <= 0) {
 				this['_'+type] = 0;
@@ -277,11 +283,6 @@ define(function( require )
 				this.files[type].act = null;
 				this.files[type].pal = null;
 
-				// Load weapon sound
-				if (type === 'weapon') {
-					this.sound.attackFile = DB.getWeaponSound( val );
-				}
-
 				return;
 			}
 
@@ -292,10 +293,6 @@ define(function( require )
 					_this.files[type].spr = path + '.spr';
 					_this.files[type].act = path + '.act';
 
-					// Load weapon sound
-					if (type === 'weapon') {
-						_this.attackFile = DB.getWeaponSound( _val );
-					}
 				},
 
 				// if weapon isn't loaded, try to load the default sprite for the weapon type

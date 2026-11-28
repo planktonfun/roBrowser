@@ -104,6 +104,34 @@ define(['Utils/WebGL', 'Utils/gl-matrix', 'Core/Client'], function( WebGL, glMat
 	 * Look up table D3DX => OPENGL
 	 */
 	var D3DBLEND = {};
+	var _unsupportedBlend = {};
+
+	/**
+	 * Translate STR's Direct3D blend modes to valid WebGL blend factors.
+	 * Modes 12 and 13 are the legacy BOTH variants: each defines both
+	 * factors, rather than mapping to an individual WebGL constant.
+	 */
+	function applyBlend( gl, source, destination )
+	{
+		if (source === 12) {
+			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+			return true;
+		}
+		if (source === 13) {
+			gl.blendFunc(gl.ONE_MINUS_SRC_ALPHA, gl.SRC_ALPHA);
+			return true;
+		}
+		if (D3DBLEND[source] === undefined || D3DBLEND[destination] === undefined || destination === 11) {
+			var key = source + ':' + destination;
+			if (!_unsupportedBlend[key]) {
+				_unsupportedBlend[key] = true;
+				console.warn('Unsupported STR blend factors: ' + key);
+			}
+			return false;
+		}
+		gl.blendFunc(D3DBLEND[source], D3DBLEND[destination]);
+		return true;
+	}
 
 
 	/**
@@ -146,6 +174,8 @@ define(['Utils/WebGL', 'Utils/gl-matrix', 'Core/Client'], function( WebGL, glMat
 		this.filename   = filename;
 		this.startTick  = tick;
 		this.position   = position;
+		this.waitingForAssets = false;
+		this.assetsReady = false;
 
 		// If can't render it, just remove it.
 		Client.loadFile( this.filename, null, function(){
@@ -203,13 +233,34 @@ define(['Utils/WebGL', 'Utils/gl-matrix', 'Core/Client'], function( WebGL, glMat
 		return function render( gl, tick )
 		{
 			var strFile, layer;
-			var i, keyIndex;
+			var i, j, keyIndex, hasMaterial;
 
 			strFile = Client.loadFile( this.filename );
 
-			// Not loaded yet
-			if (strFile === null) {
-				return;
+			// STR parsing and its textures load asynchronously. The viewer loops
+			// effects, but a one-shot map effect otherwise expires before its
+			// first texture arrives. Start its clock when it can actually draw.
+			if (!this.assetsReady) {
+				hasMaterial = false;
+				if (strFile) {
+					for (i = 0; i < strFile.layernum && !hasMaterial; i++) {
+						layer = strFile.layers[i];
+						for (j = 0; j < layer.materials.length; j++) {
+							if (layer.materials[j]) {
+								hasMaterial = true;
+								break;
+							}
+						}
+					}
+				}
+				if (!hasMaterial) {
+					this.waitingForAssets = true;
+					// Missing textures must not leave an effect alive forever.
+					if (tick - this.startTick > 15000) this.needCleanUp = true;
+					return;
+				}
+				if (this.waitingForAssets) this.startTick = Math.max(this.startTick, tick);
+				this.assetsReady = true;
 			}
 
 			keyIndex = (tick - this.startTick) / 1000 * strFile.fps;
@@ -293,7 +344,9 @@ define(['Utils/WebGL', 'Utils/gl-matrix', 'Core/Client'], function( WebGL, glMat
 		gl.bufferData( gl.ARRAY_BUFFER, _bufferData, gl.STREAM_DRAW );
 
 		// Send texture and data
-		gl.blendFunc( D3DBLEND[anim.srcalpha], D3DBLEND[anim.destalpha] );
+		if (!applyBlend(gl, anim.srcalpha, anim.destalpha)) {
+			return;
+		}
 		gl.bindTexture( gl.TEXTURE_2D, material );
 		gl.drawArrays( gl.TRIANGLE_STRIP, 0, 4 );
 	};
@@ -441,7 +494,8 @@ define(['Utils/WebGL', 'Utils/gl-matrix', 'Core/Client'], function( WebGL, glMat
 		D3DBLEND[10] = gl.ONE_MINUS_DST_COLOR;
 		D3DBLEND[11] = gl.SRC_ALPHA_SATURATE;
 		D3DBLEND[14] = gl.CONSTANT_COLOR;
-		D3DBLEND[15] = gl.ONE_MINUS_CONSTANT_ALPHA;
+		D3DBLEND[15] = gl.ONE_MINUS_CONSTANT_COLOR;
+		gl.blendColor(1, 1, 1, 1);
 
 		this.ready = true;
 	};

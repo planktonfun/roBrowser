@@ -302,6 +302,9 @@ define(function( require )
 					srcEntity.lookTo( dstEntity.position[0], dstEntity.position[1] );
 				}
 
+				if (srcEntity === Session.Entity) {
+					srcEntity.sound.playAttack();
+				}
 				srcEntity.attack_speed = pkt.attackMT;
 				srcEntity.setAction({
 					action: srcEntity.ACTION.ATTACK,

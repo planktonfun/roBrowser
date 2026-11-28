@@ -663,3 +663,135 @@ test('game effect manager renders STR effects in the game camera and entity posi
 	assert.equal(calls[1][0], modelView);
 	assert.equal(calls[1][1], projection);
 });
+
+test('defeating monsters grants base and job EXP, levels up, and retains progress on reconnect', () => {
+	const account = createMockAccount();
+	const enter = Buffer.alloc(19);
+	enter.writeUInt32LE(account.characters[0].id, 6);
+	const messages = [];
+	const socket = { readyState: 1, send: packet => messages.push(packet) };
+	const session = { role: 'map', account, position: [150, 150], playerHP: 100, monsters: new Map() };
+	handlePacket(socket, session, 0x22d, enter);
+	const monster = { id: 3_000_001, hp: 20, maxHP: 60, position: [151, 150] };
+	session.monsters.set(monster.id, monster);
+	attackMonster(socket, session, monster.id);
+	assert.equal(session.progress.baseExp, 25);
+	assert.equal(session.progress.jobExp, 20);
+	assert.equal(session.progress.baseLevel, 1);
+	assert.equal(messages[2].readUInt16LE(43), 0xb0); // first EXP status packet
+	assert.equal(attackMonster(socket, session, monster.id), false);
+	assert.equal(session.progress.baseExp, 25);
+	const next = { id: 3_000_002, hp: 20, maxHP: 60, position: [151, 150] };
+	session.monsters.set(next.id, next);
+	attackMonster(socket, session, next.id);
+	assert.equal(session.progress.baseLevel, 2);
+	assert.equal(session.progress.jobLevel, 2);
+	assert.equal(session.progress.baseExp, 0);
+	assert.equal(session.progress.jobExp, 0);
+	const levelResponse = messages[3];
+	assert.equal(levelResponse.readUInt16LE(91), 0x1f3);
+	assert.equal(levelResponse.readInt32LE(97), 371);
+	assert.equal(levelResponse.readUInt16LE(101), 0x1f3);
+	assert.equal(levelResponse.readInt32LE(107), 158);
+	const reconnect = { role: 'map', account, position: [150, 150] };
+	handlePacket(socket, reconnect, 0x22d, enter);
+	assert.equal(reconnect.progress.baseLevel, 2);
+	assert.equal(reconnect.progress, session.progress);
+	const roster = acceptCharacterList(account.characters);
+	assert.equal(roster.readUInt32LE(27 + 16), 2); // job level
+	assert.equal(roster.readUInt16LE(27 + 62), 2); // base level
+	socket.readyState = 3;
+});
+
+test('defeated monster drops a pickable potion; pickup updates count exactly once', async () => {
+	const monster = { id: 3_000_100, hp: 20, maxHP: 60, position: [151, 150] };
+	const session = { role: 'map', position: [150, 150], playerHP: 100, potionCount: 0, monsters: new Map([[monster.id, monster]]) };
+	const messages = [];
+	const socket = { readyState: 1, send: packet => messages.push(packet) };
+	attackMonster(socket, session, monster.id);
+	await new Promise(resolve => setTimeout(resolve, 650));
+	const notification = messages[1];
+	assert.equal(notification.readUInt16LE(0), 0x80);
+	assert.equal(notification.readUInt16LE(7), 0x9e);
+	const dropId = notification.readUInt32LE(9);
+	assert.equal(notification.readUInt16LE(13), 501);
+	assert.equal(notification.readUInt16LE(16), 151);
+	assert.equal(notification.readUInt16LE(18), 150);
+	assert.equal(notification.readUInt16LE(22), 1);
+	const pickup = Buffer.alloc(6);
+	pickup.writeUInt32LE(dropId, 2);
+	assert.equal(packetLength('map', 0x7e4, pickup, 0), 6);
+	handlePacket(socket, session, 0x7e4, pickup);
+	assert.equal(session.potionCount, 1);
+	assert.equal(session.groundItems.size, 0);
+	const result = messages[2];
+	assert.equal(result.readUInt16LE(0), 0xa0);
+	assert.equal(result.readUInt16LE(2), 2);
+	assert.equal(result.readUInt16LE(4), 1);
+	assert.equal(result.readUInt16LE(6), 501);
+	assert.equal(result[22], 0);
+	assert.equal(result.readUInt16LE(23), 0xa1);
+	assert.equal(result.readUInt32LE(25), dropId);
+	handlePacket(socket, session, 0x7e4, pickup);
+	assert.equal(messages[3][22], 1);
+	assert.equal(session.potionCount, 1);
+	socket.readyState = 3;
+});
+
+test('pickup refuses distant or dead players without consuming the loot', () => {
+	const item = { id: 4_000_001, itemId: 501, position: [155, 150], count: 1 };
+	const session = { role: 'map', position: [150, 150], playerHP: 100, potionCount: 10, groundItems: new Map([[item.id, item]]) };
+	const messages = [];
+	const socket = { send: packet => messages.push(packet) };
+	const packet = Buffer.alloc(6);
+	packet.writeUInt32LE(item.id, 2);
+	handlePacket(socket, session, 0x7e4, packet);
+	assert.equal(messages[0][22], 1);
+	session.position = item.position.slice();
+	session.playerHP = 0;
+	handlePacket(socket, session, 0x7e4, packet);
+	assert.equal(messages[1][22], 1);
+	assert.equal(session.groundItems.size, 1);
+	assert.equal(session.potionCount, 10);
+});
+
+test('skill kills award EXP as well as regular attacks', () => {
+	const monster = { id: 3_000_001, hp: 30, maxHP: 60, position: [151, 150] };
+	const session = { role: 'map', position: [150, 150], playerHP: 100, playerSP: 50, monsters: new Map([[monster.id, monster]]) };
+	const socket = { readyState: 1, send: () => {} };
+	const request = Buffer.alloc(10);
+	request.writeInt16LE(1, 2);
+	request.writeUInt16LE(5, 4);
+	request.writeUInt32LE(monster.id, 6);
+	handlePacket(socket, session, 0x83c, request);
+	assert.equal(session.progress.baseExp, 25);
+	assert.equal(session.progress.jobExp, 20);
+	socket.readyState = 3;
+});
+
+test('local attack sounds play per attack packet without duplicate sprite atk sounds', () => {
+	const fs = require('node:fs');
+	const vm = require('node:vm');
+	const path = require('node:path');
+	const played = [];
+	let init;
+	const code = fs.readFileSync(path.join(__dirname, '../../src/Renderer/Entity/EntitySound.js'), 'utf8');
+	vm.runInNewContext(code, { define: (_deps, factory) => {
+		init = factory({ play: file => played.push(file) }, { getWeaponSound: () => '_hit_mace.wav' });
+	} });
+	const entity = { objecttype: 0, constructor: { TYPE_PET: 7 } };
+	init.call(entity);
+	entity.sound.attackFromPacket = true;
+	entity.sound.playAttack(); // unarmed character without a weapon field
+	entity.sound.play('atk', 5, 1); // same attack's sprite sound
+	entity.sound.attackFile = '_hit_sword.wav';
+	entity.sound.playAttack();
+	entity.sound.playAttack(); // successive attack packets
+	assert.deepEqual(played, ['_hit_mace.wav', '_hit_sword.wav', '_hit_sword.wav']);
+	entity.sound.attackFromPacket = false;
+	entity.sound.free();
+	entity.sound.play('atk', 5, 1); // other entities still use sprite sounds
+	assert.equal(played.at(-1), '_hit_sword.wav');
+	const handler = fs.readFileSync(path.join(__dirname, '../../src/Engine/MapEngine/Entity.js'), 'utf8');
+	assert.match(handler, /if \(srcEntity === Session\.Entity\)\s*\{\s*srcEntity\.sound\.playAttack\(\)/);
+});

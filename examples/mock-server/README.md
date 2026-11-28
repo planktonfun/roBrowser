@@ -26,8 +26,16 @@ Click a nearby monster to
 attack; continuous attacks stop when you move, cancel the lock-on, or defeat
 the target. Hits show damage and play the client animation sounds; defeated
 monsters play their death animation before a replacement spawns. Monsters avoid
-one another while chasing. On death, choose return to save point to revive in
-place with full HP (the mock does not implement save-point travel).
+one another while chasing. Each defeated monster grants 25 base EXP and 20 job
+EXP; the first base and job levels require 50 and 40 EXP respectively, with
+requirements increasing each level. The mock updates the level and experience
+bars and plays level-up effects, but does not grant stat or skill points.
+Progress survives map reconnects until the server restarts.
+
+Each monster drops one red potion. Click it to walk over and pick it up; it is
+added to your potion stack and disappears after 60 seconds if left on the
+floor. On death, choose return to save point to revive in place with full HP
+(the mock does not implement save-point travel).
 
 The character starts with 10 red potions in the usable inventory tab. Using one
 restores up to 40 HP and consumes it; inventory is reset on a new map session.

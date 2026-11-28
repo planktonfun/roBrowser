@@ -7,7 +7,7 @@
  *
  * @author Vincent Thibault
  */
-define( ['Audio/SoundManager'], function( SoundManager )
+define( ['Audio/SoundManager', 'DB/DBManager'], function( SoundManager, DB )
 {
 	'use strict';
 
@@ -23,6 +23,7 @@ define( ['Audio/SoundManager'], function( SoundManager )
 		this._animCounter     = -1;
 
 		this.attackFile       = null;
+		this.attackFromPacket = false;
 	}
 
 	/**
@@ -52,7 +53,8 @@ define( ['Audio/SoundManager'], function( SoundManager )
 
 		// Find Audio filename
 		if (fileName === 'atk') {
-			if (!this.attackFile) {
+			// The local player's attack packet already played this sound.
+			if (this.attackFromPacket || !this.attackFile) {
 				return;
 			}
 
@@ -60,6 +62,16 @@ define( ['Audio/SoundManager'], function( SoundManager )
 		}
 
 		SoundManager.play(fileName);
+	};
+
+
+	/** Play the local player's weapon sound once per server attack. */
+	Sound.prototype.playAttack = function playAttack()
+	{
+		var fileName = this.attackFile || DB.getWeaponSound(0);
+		if (fileName) {
+			SoundManager.play(fileName);
+		}
 	};
 
 

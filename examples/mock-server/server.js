@@ -26,6 +26,8 @@ const SKILL_BASH = 5;
 const SKILL_FIRST_AID = 142;
 const SHORTCUT_COUNT = 38;
 const CHARACTER_SLOTS = 9;
+const BASE_EXP_PER_KILL = 25;
+const JOB_EXP_PER_KILL = 20;
 
 const httpServer = http.createServer((request, response) => {
 	response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
@@ -37,6 +39,7 @@ const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1
 const demoAccount = createMockAccount();
 const sessions = new WeakMap();
 let nextMonsterId = 3_000_000;
+let nextDropId = 4_000_000;
 
 httpServer.on('upgrade', (request, socket, head) => {
 	const match = /^\/(?:127\.0\.0\.1|localhost):(6900|6121|5121)\/?$/.exec(
@@ -132,6 +135,7 @@ function packetLength(role, id, data, offset) {
 	if (role === 'map') {
 		switch (id) {
 			case 0x0437: return 5;
+			case 0x07e4: return 6;
 			case 0x0439: return 8;
 			case 0x083c: return 10;
 			case 0x0438: return 10;
@@ -186,7 +190,10 @@ function handlePacket(webSocket, session, id, packet) {
 			break;
 
 		case 'map':
-			if (id === 0x022d) {
+		if (id === 0x022d) {
+				const character = session.account.characters.find(entry => entry.id === packet.readUInt32LE(6));
+				session.progress = getProgress(character || session);
+				session.groundItems = new Map();
 				const aid = Buffer.alloc(4);
 				aid.writeUInt32LE(PLAYER_GID);
 				sendRawAndPacket(webSocket, aid, acceptMapEntry(session.position));
@@ -198,6 +205,7 @@ function handlePacket(webSocket, session, id, packet) {
 					statusChange(6, MAX_PLAYER_HP),
 					statusChange(7, session.playerSP),
 					statusChange(8, MAX_PLAYER_SP),
+					...progressPackets(session.progress || (session.progress = getProgress(session))),
 					potionInventory(session.potionCount),
 					skillList(),
 					shortcutList(session.shortcuts),
@@ -240,6 +248,9 @@ function handlePacket(webSocket, session, id, packet) {
 						session.attackTimer.unref();
 					}
 				}
+			}
+			else if (id === 0x07e4) {
+				pickupItem(webSocket, session, packet.readUInt32LE(2));
 			}
 			else if (id === 0x083c) {
 				useSkill(webSocket, session, packet);
@@ -326,10 +337,10 @@ function characterRecord(data) {
 	const character = Buffer.alloc(144);
 	let offset = 0;
 	character.writeUInt32LE(data.id, offset); offset += 4;
-	character.writeUInt32LE(0, offset); offset += 4; // experience
+	character.writeUInt32LE(getProgress(data).baseExp, offset); offset += 4; // experience
 	character.writeUInt32LE(0, offset); offset += 4; // zeny
-	character.writeUInt32LE(0, offset); offset += 4; // job experience
-	character.writeUInt32LE(1, offset); offset += 4; // job level
+	character.writeUInt32LE(getProgress(data).jobExp, offset); offset += 4; // job experience
+	character.writeUInt32LE(getProgress(data).jobLevel, offset); offset += 4; // job level
 	character.writeUInt32LE(0, offset); offset += 4; // body state
 	character.writeUInt32LE(0, offset); offset += 4; // health state
 	character.writeUInt32LE(0, offset); offset += 4; // effect state
@@ -344,7 +355,7 @@ function characterRecord(data) {
 	character.writeUInt16LE(0, offset); offset += 2; // novice job
 	character.writeUInt16LE(data.head, offset); offset += 2; // hair
 	character.writeUInt16LE(0, offset); offset += 2; // weapon
-	character.writeUInt16LE(1, offset); offset += 2; // base level
+	character.writeUInt16LE(getProgress(data).baseLevel, offset); offset += 2; // base level
 	character.writeUInt16LE(0, offset); offset += 2; // skill points
 	character.writeUInt16LE(0, offset); offset += 2; // accessory
 	character.writeUInt16LE(0, offset); offset += 2; // shield
@@ -596,10 +607,9 @@ function attackMonster(webSocket, session, target) {
 
 	const damage = 20;
 	monster.hp = Math.max(0, monster.hp - damage);
-	webSocket.send(Buffer.concat([
-		entityAction(PLAYER_GID, monster.id, damage, 0),
-		monsterHP(monster)
-	]));
+	const packets = [entityAction(PLAYER_GID, monster.id, damage, 0), monsterHP(monster)];
+	if (!monster.hp) packets.push(...awardExperience(session));
+	webSocket.send(Buffer.concat(packets));
 
 	if (!monster.hp) {
 		removeDefeatedMonster(webSocket, session, monster);
@@ -614,7 +624,15 @@ function removeDefeatedMonster(webSocket, session, monster) {
 	session.monsters.delete(monster.id);
 	setTimeout(() => {
 		if (webSocket.readyState !== 1) return;
-		webSocket.send(vanish(monster.id));
+		const item = { id: nextDropId++, itemId: POTION_ID, position: monster.position.slice(), count: 1 };
+		if (!session.groundItems) session.groundItems = new Map();
+		session.groundItems.set(item.id, item);
+		webSocket.send(Buffer.concat([vanish(monster.id), groundItem(item)]));
+		setTimeout(() => {
+			if (session.groundItems.delete(item.id) && webSocket.readyState === 1) {
+				webSocket.send(itemDisappear(item.id));
+			}
+		}, 60000).unref();
 		setTimeout(() => {
 			if (webSocket.readyState !== 1) return;
 			const replacement = {
@@ -626,6 +644,87 @@ function removeDefeatedMonster(webSocket, session, monster) {
 			webSocket.send(Buffer.concat([monsterEntry(replacement), monsterHP(replacement)]));
 		}, 5000).unref();
 	}, ATTACK_DELAY_MS + 100).unref();
+}
+
+// Progress is kept on the selected in-memory character across map reconnects.
+function getProgress(owner) {
+	if (!owner.progress) owner.progress = { baseLevel: 1, jobLevel: 1, baseExp: 0, jobExp: 0 };
+	return owner.progress;
+}
+
+function baseExpRequired(level) { return 50 + 25 * (level - 1); }
+function jobExpRequired(level) { return 40 + 20 * (level - 1); }
+
+function progressPackets(progress, baseLevelUp = false, jobLevelUp = false) {
+	const packets = [];
+	if (baseLevelUp) packets.push(statusChange(0x0b, progress.baseLevel));
+	if (jobLevelUp) packets.push(statusChange(0x37, progress.jobLevel));
+	packets.push(
+		statusChange(0x16, baseExpRequired(progress.baseLevel)), statusChange(0x17, jobExpRequired(progress.jobLevel)),
+		statusChange(1, progress.baseExp), statusChange(2, progress.jobExp)
+	);
+	return packets;
+}
+
+function awardExperience(session) {
+	const progress = session.progress || (session.progress = getProgress(session));
+	let baseLevelUp = false;
+	let jobLevelUp = false;
+	if (progress.baseLevel < 99) progress.baseExp += BASE_EXP_PER_KILL;
+	if (progress.jobLevel < 50) progress.jobExp += JOB_EXP_PER_KILL;
+	while (progress.baseLevel < 99 && progress.baseExp >= baseExpRequired(progress.baseLevel)) {
+		progress.baseExp -= baseExpRequired(progress.baseLevel++);
+		baseLevelUp = true;
+	}
+	while (progress.jobLevel < 50 && progress.jobExp >= jobExpRequired(progress.jobLevel)) {
+		progress.jobExp -= jobExpRequired(progress.jobLevel++);
+		jobLevelUp = true;
+	}
+	if (progress.baseLevel === 99) progress.baseExp = 0;
+	if (progress.jobLevel === 50) progress.jobExp = 0;
+	const packets = progressPackets(progress, baseLevelUp, jobLevelUp);
+	if (baseLevelUp) packets.push(notifyEffect(PLAYER_GID, 371));
+	if (jobLevelUp) packets.push(notifyEffect(PLAYER_GID, 158));
+	return packets;
+}
+
+function groundItem(item) {
+	const payload = Buffer.alloc(15);
+	payload.writeUInt32LE(item.id, 0);
+	payload.writeUInt16LE(item.itemId, 4);
+	payload[6] = 1;
+	payload.writeInt16LE(item.position[0], 7);
+	payload.writeInt16LE(item.position[1], 9);
+	payload[11] = 6;
+	payload[12] = 6;
+	payload.writeInt16LE(item.count, 13);
+	return staticPacket(0x9e, payload);
+}
+
+function itemDisappear(id) {
+	const payload = Buffer.alloc(4);
+	payload.writeUInt32LE(id, 0);
+	return staticPacket(0xa1, payload);
+}
+
+function pickupItem(webSocket, session, id) {
+	const item = session.groundItems && session.groundItems.get(id);
+	const valid = item && session.playerHP > 0 && session.potionCount + item.count <= 32767 &&
+		Math.hypot(item.position[0] - session.position[0], item.position[1] - session.position[1]) <= 2;
+	const payload = Buffer.alloc(21);
+	payload.writeUInt16LE(POTION_INDEX, 0);
+	payload.writeUInt16LE(valid ? item.count : 0, 2);
+	payload.writeUInt16LE(POTION_ID, 4);
+	payload[6] = 1; // identified
+	payload[19] = 0; // healing item
+	payload[20] = valid ? 0 : 1;
+	const packets = [staticPacket(0xa0, payload)];
+	if (valid) {
+		session.potionCount += item.count;
+		session.groundItems.delete(id);
+		packets.push(itemDisappear(id));
+	}
+	webSocket.send(Buffer.concat(packets));
 }
 
 function skillList() {
@@ -717,6 +816,7 @@ function useSkill(webSocket, session, packet) {
 		payload.writeInt16LE(1, 26);
 		packets.push(staticPacket(0x114, payload), monsterHP(monster));
 	}
+	if (monster && !monster.hp) packets.push(...awardExperience(session));
 	webSocket.send(Buffer.concat(packets));
 	if (monster && !monster.hp) removeDefeatedMonster(webSocket, session, monster);
 }
@@ -891,6 +991,9 @@ module.exports = {
 	monsterMove,
 	monsterTick,
 	findSpawnPosition,
+	getProgress,
+	awardExperience,
+	groundItem,
 	defaultShortcuts,
 	skillList,
 	shortcutList,

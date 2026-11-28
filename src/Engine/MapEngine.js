@@ -221,6 +221,7 @@ define(function( require )
 	function onConnectionAccepted( pkt )
 	{
 		Session.Entity = new Entity( Session.Character );
+		Session.Entity.sound.attackFromPacket = true;
 		Session.Entity.onWalkEnd = onWalkEnd;
 
 		if ('sex' in pkt && pkt.sex < 2) {

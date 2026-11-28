@@ -585,3 +585,81 @@ test('client character-info parser reads a standalone creation response', () => 
 	assert.equal(result[0].headpalette, 3);
 	assert.equal(reader.tell(), data.length);
 });
+
+test('STR renderer translates legacy blend modes and rejects invalid factors', () => {
+	const fs = require('node:fs');
+	const vm = require('node:vm');
+	const path = require('node:path');
+	let StrEffect;
+	const program = { uniform: {}, attribute: {} };
+	const WebGL = { createShaderProgram: () => program };
+	const glMatrix = { mat4: { create: () => [], identity: () => {}, rotateZ: () => {} } };
+	const code = fs.readFileSync(path.join(__dirname, '../../src/Renderer/Effects/StrEffect.js'), 'utf8');
+	vm.runInNewContext(code, { console, define: (deps, factory) => { StrEffect = factory(WebGL, glMatrix, { loadFile: () => null }); } });
+	const blends = [];
+	const gl = {
+		ZERO: 0, ONE: 1, SRC_COLOR: 2, ONE_MINUS_SRC_COLOR: 3,
+		SRC_ALPHA: 4, ONE_MINUS_SRC_ALPHA: 5, DST_ALPHA: 6, ONE_MINUS_DST_ALPHA: 7,
+		DST_COLOR: 8, ONE_MINUS_DST_COLOR: 9, SRC_ALPHA_SATURATE: 10,
+		CONSTANT_COLOR: 11, ONE_MINUS_CONSTANT_COLOR: 12, ARRAY_BUFFER: 13,
+		FLOAT: 14, STREAM_DRAW: 15, TEXTURE_2D: 16, TRIANGLE_STRIP: 17,
+		createBuffer: () => ({}), blendColor: () => {}, blendFunc: (...args) => blends.push(args),
+		uniform4fv: () => {}, uniform2fv: () => {}, uniform3fv: () => {}, uniformMatrix4fv: () => {},
+		bindBuffer: () => {}, vertexAttribPointer: () => {}, bufferData: () => {},
+		bindTexture: () => {}, drawArrays: () => {}
+	};
+	StrEffect.init(gl);
+	const effect = new StrEffect('hit.str', [150, 150, 0], 0);
+	const animation = { xy: Array(8).fill(0), angle: 0, pos: [320, 320], color: [1, 1, 1, 1] };
+	animation.srcalpha = 12; animation.destalpha = 2;
+	effect.renderAnimation(gl, {}, animation);
+	assert.deepEqual(blends.pop(), [gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);
+	animation.srcalpha = 13;
+	effect.renderAnimation(gl, {}, animation);
+	assert.deepEqual(blends.pop(), [gl.ONE_MINUS_SRC_ALPHA, gl.SRC_ALPHA]);
+	animation.srcalpha = 15; animation.destalpha = 2;
+	effect.renderAnimation(gl, {}, animation);
+	assert.deepEqual(blends.pop(), [gl.ONE_MINUS_CONSTANT_COLOR, gl.ONE]);
+	animation.srcalpha = 1; animation.destalpha = 11;
+	effect.renderAnimation(gl, {}, animation);
+	assert.equal(blends.length, 0);
+});
+
+test('game effect manager renders STR effects in the game camera and entity position', () => {
+	const fs = require('node:fs');
+	const vm = require('node:vm');
+	const path = require('node:path');
+	const entity = { position: [150, 151, 3] };
+	const calls = [];
+	function StrEffect(filename, position, tick) {
+		this.filename = filename; this.position = position; this.startTick = tick;
+		calls.push(this);
+	}
+	StrEffect.init = function () { this.ready = true; };
+	StrEffect.prototype.init = function () { this.ready = true; };
+	StrEffect.prototype.render = function (gl, tick) { this.renderedTick = tick; };
+	StrEffect.beforeRender = (gl, modelView, projection) => calls.push([modelView, projection]);
+	StrEffect.afterRender = () => {};
+	const dependencies = {
+		'DB/Effects/EffectTable': { 78: [{ type: 'STR', file: 'recovery', attachedEntity: true }] },
+		'DB/Skills/SkillEffect': {}, 'DB/Skills/SkillUnit': {},
+		'Core/Events': {}, 'Renderer/Effects/Cylinder': function () {},
+		'Renderer/Effects/StrEffect': StrEffect, 'Renderer/Entity/Entity': function () {},
+		'Renderer/EntityManager': { get: id => id === 2000001 ? entity : null },
+		'Renderer/Renderer': { tick: 100 }, 'Renderer/Map/Altitude': {},
+		'Audio/SoundManager': {}, 'Preferences/Map': { effect: true, mineffect: false }
+	};
+	let manager;
+	const code = fs.readFileSync(path.join(__dirname, '../../src/Renderer/EffectManager.js'), 'utf8');
+	vm.runInNewContext(code, { define: factory => { manager = factory(id => dependencies[id]); } });
+	manager.init({});
+	manager.spam(78, 2000001, null, 200);
+	assert.equal(calls[0].filename, 'data/texture/effect/recovery.str');
+	assert.equal(calls[0].position, entity.position);
+	assert.equal(calls[0].startTick, 200);
+	const modelView = {}, projection = {};
+	manager.render({}, modelView, projection, {}, 200, false);
+	assert.equal(calls[0].renderedTick, 200);
+	assert.equal(calls[1][0], modelView);
+	assert.equal(calls[1][1], projection);
+});

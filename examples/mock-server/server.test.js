@@ -681,6 +681,8 @@ test('defeating monsters grants base and job EXP, levels up, and retains progres
 	assert.equal(messages[2].readUInt16LE(43), 0xb0); // first EXP status packet
 	assert.equal(attackMonster(socket, session, monster.id), false);
 	assert.equal(session.progress.baseExp, 25);
+	session.playerHP = 37;
+	session.playerSP = 2;
 	const next = { id: 3_000_002, hp: 20, maxHP: 60, position: [151, 150] };
 	session.monsters.set(next.id, next);
 	attackMonster(socket, session, next.id);
@@ -689,10 +691,18 @@ test('defeating monsters grants base and job EXP, levels up, and retains progres
 	assert.equal(session.progress.baseExp, 0);
 	assert.equal(session.progress.jobExp, 0);
 	const levelResponse = messages[3];
-	assert.equal(levelResponse.readUInt16LE(91), 0x1f3);
-	assert.equal(levelResponse.readInt32LE(97), 371);
-	assert.equal(levelResponse.readUInt16LE(101), 0x1f3);
-	assert.equal(levelResponse.readInt32LE(107), 158);
+	assert.equal(session.playerHP, 100);
+	assert.equal(session.playerSP, 50);
+	assert.equal(levelResponse.readUInt16LE(91), 0xb0);
+	assert.equal(levelResponse.readUInt16LE(93), 5);
+	assert.equal(levelResponse.readUInt32LE(95), 100);
+	assert.equal(levelResponse.readUInt16LE(99), 0xb0);
+	assert.equal(levelResponse.readUInt16LE(101), 7);
+	assert.equal(levelResponse.readUInt32LE(103), 50);
+	assert.equal(levelResponse.readUInt16LE(107), 0x1f3);
+	assert.equal(levelResponse.readInt32LE(113), 371);
+	assert.equal(levelResponse.readUInt16LE(117), 0x1f3);
+	assert.equal(levelResponse.readInt32LE(123), 158);
 	const reconnect = { role: 'map', account, position: [150, 150] };
 	handlePacket(socket, reconnect, 0x22d, enter);
 	assert.equal(reconnect.progress.baseLevel, 2);
@@ -730,8 +740,10 @@ test('defeated monster drops a pickable potion; pickup updates count exactly onc
 	assert.equal(result.readUInt16LE(4), 1);
 	assert.equal(result.readUInt16LE(6), 501);
 	assert.equal(result[22], 0);
-	assert.equal(result.readUInt16LE(23), 0xa1);
-	assert.equal(result.readUInt32LE(25), dropId);
+	assert.equal(result.readUInt16LE(23), 0x8a);
+	assert.equal(result[47], 1); // pickup action
+	assert.equal(result.readUInt16LE(52), 0xa1);
+	assert.equal(result.readUInt32LE(54), dropId);
 	handlePacket(socket, session, 0x7e4, pickup);
 	assert.equal(messages[3][22], 1);
 	assert.equal(session.potionCount, 1);
@@ -794,4 +806,54 @@ test('local attack sounds play per attack packet without duplicate sprite atk so
 	assert.equal(played.at(-1), '_hit_sword.wav');
 	const handler = fs.readFileSync(path.join(__dirname, '../../src/Engine/MapEngine/Entity.js'), 'utf8');
 	assert.match(handler, /if \(srcEntity === Session\.Entity\)\s*\{\s*srcEntity\.sound\.playAttack\(\)/);
+});
+
+test('demo guide, travel, and player bots use map packets and survive round trips', () => {
+	const { spawnDemoActors, botTick } = require('./server');
+	const messages = [];
+	const socket = { readyState: 1, send: packet => messages.push(packet) };
+	const session = { role: 'map', mapName: 'prontera.gat', mapGeneration: 0, position: [150, 150], playerHP: 45, playerSP: 8, potionCount: 7, monsters: new Map(), groundItems: new Map() };
+	const actors = spawnDemoActors(session);
+	assert.equal(actors.length, 4);
+	assert.deepEqual(actors.map(p => p[2]), [6, 6, 0, 0]);
+	const guide = Buffer.alloc(7);
+	guide.writeUInt32LE(5_000_001, 2);
+	assert.equal(packetLength('map', 0x90, guide, 0), 7);
+	handlePacket(socket, session, 0x90, guide);
+	assert.equal(messages[0].readUInt16LE(0), 0xb4);
+	assert.equal(messages[0].readUInt16LE(messages[0].readUInt16LE(2)), 0xb6);
+	for (let i = 0; i < 4; i++) botTick(socket, session);
+	assert.equal(messages[1].readUInt16LE(0), 0x86);
+	assert.equal(messages[1].readUInt32LE(2), 5_000_003);
+	const travel = Buffer.alloc(7);
+	travel.writeUInt32LE(5_000_002, 2);
+	handlePacket(socket, session, 0x90, travel);
+	const map = messages.at(-1);
+	assert.equal(map.readUInt16LE(0), 0x91);
+	assert.equal(map.subarray(2, 18).toString('ascii').replace(/\0+$/, ''), 'payon.gat');
+	assert.deepEqual(session.position, [156, 191]);
+	assert.equal(session.playerHP, 45);
+	assert.equal(session.playerSP, 8);
+	assert.equal(session.potionCount, 7);
+	spawnDemoActors(session);
+	handlePacket(socket, session, 0x90, travel);
+	assert.equal(session.mapName, 'prontera.gat');
+	assert.deepEqual(session.position, [150, 150]);
+	assert.equal(packetLength('map', 0x202, Buffer.alloc(5), 0), 5);
+});
+
+test('a pending monster death cannot drop loot on the next map', async () => {
+	const { spawnDemoActors } = require('./server');
+	const monster = { id: 3_000_123, hp: 20, maxHP: 60, position: [151, 150] };
+	const session = { role: 'map', mapName: 'prontera.gat', mapGeneration: 0, position: [150, 150], playerHP: 100, monsters: new Map([[monster.id, monster]]), groundItems: new Map() };
+	const messages = [];
+	const socket = { readyState: 1, send: packet => messages.push(packet) };
+	spawnDemoActors(session);
+	attackMonster(socket, session, monster.id);
+	const travel = Buffer.alloc(7);
+	travel.writeUInt32LE(5_000_002, 2);
+	handlePacket(socket, session, 0x90, travel);
+	await new Promise(resolve => setTimeout(resolve, 650));
+	assert.equal(session.groundItems.size, 0);
+	assert.equal(messages.length, 2);
 });

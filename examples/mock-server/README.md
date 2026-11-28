@@ -29,12 +29,13 @@ monsters play their death animation before a replacement spawns. Monsters avoid
 one another while chasing. Each defeated monster grants 25 base EXP and 20 job
 EXP; the first base and job levels require 50 and 40 EXP respectively, with
 requirements increasing each level. The mock updates the level and experience
-bars and plays level-up effects, but does not grant stat or skill points.
+bars, refills HP and SP on either base or job level-up, and plays level-up
+effects, but does not grant stat or skill points.
 Progress survives map reconnects until the server restarts.
 
 Each monster drops one red potion. Click it to walk over and pick it up; it is
-added to your potion stack and disappears after 60 seconds if left on the
-floor. On death, choose return to save point to revive in place with full HP
+added to your potion stack with a pickup animation and disappears after 60
+seconds if left on the floor. On death, choose return to save point to revive in place with full HP
 (the mock does not implement save-point travel).
 
 The character starts with 10 red potions in the usable inventory tab. Using one
@@ -52,6 +53,13 @@ numbers. Effects and sounds require the corresponding client settings and
 assets; a first effect can take longer to appear while its STR and textures
 load. SP is restored on revival, but does not regenerate. Other skills and
 skill upgrades are not implemented.
+
+Click the Demo Guide for a short explanation, or click the Travel Guide to
+travel between Prontera and Payon. Travel keeps your HP, SP, inventory and
+shortcuts for the current connection, but clears ground drops. Two simulated
+novice players walk back and forth; they are local decorative bots, not shared
+players and do not fight or chat. The mock does not validate map terrain for
+its actors.
 
 Map assets are still loaded from the configured remote client, so an internet
 connection is required.

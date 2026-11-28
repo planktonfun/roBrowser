@@ -6,6 +6,10 @@ const { WebSocketServer } = require('ws');
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 9000);
 const MAP_NAME = 'prontera.gat';
+const MAPS = { 'prontera.gat': [150, 150], 'payon.gat': [156, 191] };
+const GUIDE_ID = 5_000_001;
+const TRAVEL_ID = 5_000_002;
+const BOT_IDS = [5_000_003, 5_000_004];
 const ACCOUNT_ID = 2_000_001;
 const CHARACTER_ID = 2_000_002;
 const AUTH_CODE = 12_345;
@@ -57,6 +61,8 @@ httpServer.on('upgrade', (request, socket, head) => {
 			role: { 6900: 'login', 6121: 'character', 5121: 'map' }[match[1]],
 			account: demoAccount,
 			position: [150, 150],
+			mapName: MAP_NAME,
+			mapGeneration: 0,
 			playerHP: MAX_PLAYER_HP,
 			potionCount: 10,
 			playerSP: MAX_PLAYER_SP,
@@ -135,6 +141,9 @@ function packetLength(role, id, data, offset) {
 	if (role === 'map') {
 		switch (id) {
 			case 0x0437: return 5;
+			case 0x0090: return 7;
+			case 0x0146: return 6;
+			case 0x0202: return 5;
 			case 0x07e4: return 6;
 			case 0x0439: return 8;
 			case 0x083c: return 10;
@@ -209,6 +218,7 @@ function handlePacket(webSocket, session, id, packet) {
 					potionInventory(session.potionCount),
 					skillList(),
 					shortcutList(session.shortcuts),
+					...spawnDemoActors(session),
 					...spawnMonsters(session)
 				]));
 				startMonsterAI(webSocket, session);
@@ -248,6 +258,12 @@ function handlePacket(webSocket, session, id, packet) {
 						session.attackTimer.unref();
 					}
 				}
+			}
+			else if (id === 0x0090) {
+				contactNpc(webSocket, session, packet.readUInt32LE(2));
+			}
+			else if (id === 0x0146) {
+				webSocket.send(staticPacket(0x8d6, packet.subarray(2, 6)));
 			}
 			else if (id === 0x07e4) {
 				pickupItem(webSocket, session, packet.readUInt32LE(2));
@@ -457,11 +473,66 @@ function spawnMonsters(session) {
 	return packets;
 }
 
+
+// Local demo actors are per connection, not real shared players.
+function spawnDemoActors(session) {
+	const [x, y] = session.position;
+	const actors = [
+		{ id: GUIDE_ID, objecttype: 6, job: 100, name: 'Demo Guide', position: [x + 2, y + 2] },
+		{ id: TRAVEL_ID, objecttype: 6, job: 100, name: 'Travel Guide', position: [x - 2, y + 2] },
+		{ id: BOT_IDS[0], objecttype: 0, job: 0, head: 3, name: 'Demo Alice', position: [x + 4, y + 2] },
+		{ id: BOT_IDS[1], objecttype: 0, job: 0, head: 4, name: 'Demo Bob', position: [x - 4, y + 2] }
+	];
+	session.demoActors = new Map(actors.map(actor => [actor.id, actor]));
+	return actors.map(monsterEntry);
+}
+
+function botTick(webSocket, session) {
+	if (webSocket.readyState !== 1 || !session.demoActors) return;
+	session.botTicks = (session.botTicks || 0) + 1;
+	if (session.botTicks % 4 !== 0) return;
+	for (const id of BOT_IDS) {
+		const bot = session.demoActors.get(id);
+		if (!bot) continue;
+		const from = bot.position;
+		const to = [from[0], from[1] + (session.botTicks % 8 === 0 ? -1 : 1)];
+		bot.position = to;
+		webSocket.send(monsterMove(bot.id, from, to));
+	}
+}
+
+function contactNpc(webSocket, session, id) {
+	if (session.playerHP <= 0 || !session.demoActors || !session.demoActors.has(id)) return;
+	if (id === TRAVEL_ID) {
+		stopAttacking(session);
+		clearTimeout(session.moveTimer);
+		clearInterval(session.monsterTimer);
+		session.monsterTimer = null;
+		session.mapGeneration = (session.mapGeneration || 0) + 1;
+		session.mapName = session.mapName === 'payon.gat' ? MAP_NAME : 'payon.gat';
+		session.position = MAPS[session.mapName].slice();
+		session.monsters.clear();
+		session.groundItems = new Map();
+		session.demoActors.clear();
+		const payload = Buffer.alloc(20);
+		writeString(payload, 0, 16, session.mapName);
+		payload.writeInt16LE(session.position[0], 16);
+		payload.writeInt16LE(session.position[1], 18);
+		webSocket.send(staticPacket(0x91, payload));
+	}
+	else if (id === GUIDE_ID) {
+		const owner = Buffer.alloc(4);
+		owner.writeUInt32LE(id);
+		const text = Buffer.from('[Demo Guide] Click monsters to fight and loot potions. Click the Travel Guide to visit another town.\0', 'ascii');
+		webSocket.send(Buffer.concat([variablePacket(0xb4, Buffer.concat([owner, text])), staticPacket(0xb6, owner)]));
+	}
+}
+
 function monsterEntry(monster) {
 	const packet = Buffer.alloc(55);
 	let offset = 0;
 	packet.writeUInt16LE(0x78, offset); offset += 2;
-	packet[offset++] = 5; // monster object type
+	packet[offset++] = monster.objecttype ?? 5; // entity type
 	packet.writeUInt32LE(monster.id, offset); offset += 4;
 	packet.writeUInt16LE(150, offset); offset += 2;
 	packet.writeUInt16LE(0, offset); offset += 2; // body state
@@ -469,7 +540,7 @@ function monsterEntry(monster) {
 	packet.writeUInt16LE(0, offset); offset += 2; // effect state
 	packet.writeUInt16LE(monster.job, offset); offset += 2;
 	for (let i = 0; i < 9; i++) {
-		packet.writeUInt16LE(0, offset);
+		packet.writeUInt16LE(i === 0 ? (monster.head || 0) : 0, offset);
 		offset += 2;
 	}
 	packet.writeUInt32LE(0, offset); offset += 4; // guild ID
@@ -542,7 +613,10 @@ function monsterTick(webSocket, session) {
 
 function startMonsterAI(webSocket, session) {
 	if (session.monsterTimer) return;
-	session.monsterTimer = setInterval(() => monsterTick(webSocket, session), 1000);
+	session.monsterTimer = setInterval(() => {
+		monsterTick(webSocket, session);
+		botTick(webSocket, session);
+	}, 1000);
 	session.monsterTimer.unref();
 }
 
@@ -621,9 +695,10 @@ function attackMonster(webSocket, session, target) {
 
 function removeDefeatedMonster(webSocket, session, monster) {
 	// Let the hit land before the death animation replaces the hurt animation.
+	const generation = session.mapGeneration;
 	session.monsters.delete(monster.id);
 	setTimeout(() => {
-		if (webSocket.readyState !== 1) return;
+		if (webSocket.readyState !== 1 || generation !== session.mapGeneration) return;
 		const item = { id: nextDropId++, itemId: POTION_ID, position: monster.position.slice(), count: 1 };
 		if (!session.groundItems) session.groundItems = new Map();
 		session.groundItems.set(item.id, item);
@@ -634,7 +709,7 @@ function removeDefeatedMonster(webSocket, session, monster) {
 			}
 		}, 60000).unref();
 		setTimeout(() => {
-			if (webSocket.readyState !== 1) return;
+			if (webSocket.readyState !== 1 || generation !== session.mapGeneration) return;
 			const replacement = {
 				id: nextMonsterId++, job: monster.job, name: monster.name,
 				hp: monster.maxHP, maxHP: monster.maxHP, position: findSpawnPosition(session)
@@ -683,6 +758,11 @@ function awardExperience(session) {
 	if (progress.baseLevel === 99) progress.baseExp = 0;
 	if (progress.jobLevel === 50) progress.jobExp = 0;
 	const packets = progressPackets(progress, baseLevelUp, jobLevelUp);
+	if (baseLevelUp || jobLevelUp) {
+		session.playerHP = MAX_PLAYER_HP;
+		session.playerSP = MAX_PLAYER_SP;
+		packets.push(statusChange(5, session.playerHP), statusChange(7, session.playerSP));
+	}
 	if (baseLevelUp) packets.push(notifyEffect(PLAYER_GID, 371));
 	if (jobLevelUp) packets.push(notifyEffect(PLAYER_GID, 158));
 	return packets;
@@ -722,7 +802,7 @@ function pickupItem(webSocket, session, id) {
 	if (valid) {
 		session.potionCount += item.count;
 		session.groundItems.delete(id);
-		packets.push(itemDisappear(id));
+		packets.push(entityAction(PLAYER_GID, id, 0, 1), itemDisappear(id));
 	}
 	webSocket.send(Buffer.concat(packets));
 }
@@ -834,7 +914,7 @@ function findSpawnPosition(session) {
 }
 
 function sendMonsterName(webSocket, session, id) {
-	const monster = session.monsters.get(id);
+	const monster = session.monsters.get(id) || (session.demoActors && session.demoActors.get(id));
 	if (!monster) {
 		return;
 	}
@@ -985,6 +1065,10 @@ module.exports = {
 	acceptLogin,
 	acceptMapEntry,
 	attackMonster,
+	spawnDemoActors,
+	contactNpc,
+	botTick,
+	pickupItem,
 	entityAction,
 	handlePacket,
 	monsterEntry,

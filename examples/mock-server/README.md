@@ -18,8 +18,14 @@ Codespaces. In Codespaces, make port `9000` visible to the browser.
 The demo logs in automatically as `demo` / `demo`. Click a nearby monster to
 attack; continuous attacks stop when you move, cancel the lock-on, or defeat
 the target. Hits show damage and play the client animation sounds; defeated
-monsters play their death animation before a replacement spawns. Sounds require
-the client audio to be enabled and the relevant assets to be available.
+monsters play their death animation before a replacement spawns. Monsters avoid
+one another while chasing. On death, choose return to save point to revive in
+place with full HP (the mock does not implement save-point travel).
+
+The character starts with 10 red potions in the usable inventory tab. Using one
+restores up to 40 HP and consumes it; inventory is reset on a new map session.
+Sounds require the client audio to be enabled and the relevant assets to be
+available.
 
 Map assets are still loaded from the configured remote client, so an internet
 connection is required.

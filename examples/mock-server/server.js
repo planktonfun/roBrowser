@@ -17,6 +17,10 @@ const AUTH_CODE = 12_345;
 // source entity), so attack animations and floating damage never display.
 const PLAYER_GID = ACCOUNT_ID;
 const ATTACK_DELAY_MS = 500;
+const MAX_PLAYER_HP = 100;
+const POTION_INDEX = 2;
+const POTION_ID = 501;
+const POTION_HEAL = 40;
 
 const httpServer = http.createServer((request, response) => {
 	response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
@@ -41,7 +45,9 @@ httpServer.on('upgrade', (request, socket, head) => {
 		sessions.set(webSocket, {
 			role: { 6900: 'login', 6121: 'character', 5121: 'map' }[match[1]],
 			position: [150, 150],
-			playerHP: 100,
+			playerHP: MAX_PLAYER_HP,
+			potionCount: 10,
+			deathTimer: null,
 			moveTimer: null,
 			monsterTimer: null,
 			attackTimer: null,
@@ -71,6 +77,7 @@ webSocketServer.on('connection', (webSocket) => {
 			clearInterval(session.monsterTimer);
 		}
 		stopAttacking(session);
+		clearTimeout(session.deathTimer);
 	});
 });
 
@@ -112,6 +119,9 @@ function packetLength(role, id, data, offset) {
 	if (role === 'map') {
 		switch (id) {
 			case 0x0437: return 5;
+			case 0x0439: return 8;
+			case 0x00b2: return 3;
+			case 0x0292: return 2;
 			case 0x0369: return 7;
 			case 0x035f: return 6;
 			case 0x096a: return 6;
@@ -157,13 +167,15 @@ function handlePacket(webSocket, session, id, packet) {
 			}
 			else if (id === 0x007d) {
 				webSocket.send(Buffer.concat([
-					statusChange(5, 100),
-					statusChange(6, 100),
+					statusChange(5, session.playerHP),
+					statusChange(6, MAX_PLAYER_HP),
+					potionInventory(session.potionCount),
 					...spawnMonsters(session)
 				]));
 				startMonsterAI(webSocket, session);
 			}
-		else if (id === 0x0437) {
+			else if (id === 0x0437) {
+				if (session.playerHP <= 0) break;
 				stopAttacking(session);
 				const destination = unpackMove(packet, 2);
 				const distance = Math.max(
@@ -197,6 +209,16 @@ function handlePacket(webSocket, session, id, packet) {
 						session.attackTimer.unref();
 					}
 				}
+			}
+			else if (id === 0x0439) {
+				usePotion(webSocket, session, packet);
+			}
+			else if (id === 0x00b2) {
+				if (packet[2] === 0) revivePlayer(webSocket, session);
+				else if (packet[2] === 1) webSocket.send(Buffer.from([0xb3, 0x00, 1]));
+			}
+			else if (id === 0x0292) {
+				revivePlayer(webSocket, session);
 			}
 			else if (id === 0x0118) {
 				stopAttacking(session);
@@ -325,13 +347,18 @@ function spawnMonsters(session) {
 
 	for (const definition of definitions) {
 		const id = nextMonsterId++;
+		let position = [session.position[0] + definition.dx, session.position[1] + definition.dy];
+		if ([...session.monsters.values()].some(monster => monster.position.join(',') === position.join(','))) {
+			position = findSpawnPosition(session);
+		}
+		if (!position) continue;
 		const monster = {
 			id,
 			job: definition.job,
 			name: definition.name,
 			hp: 60,
 			maxHP: 60,
-			position: [session.position[0] + definition.dx, session.position[1] + definition.dy]
+			position
 		};
 		session.monsters.set(id, monster);
 		packets.push(monsterEntry(monster), monsterHP(monster));
@@ -374,44 +401,94 @@ function monsterEntry(monster) {
 	return packet;
 }
 
-function startMonsterAI(webSocket, session) {
-	if (session.monsterTimer) {
-		return;
-	}
-
-	session.monsterTimer = setInterval(() => {
-		if (webSocket.readyState !== 1) {
-			return;
-		}
-
-		const packets = [];
-		for (const monster of session.monsters.values()) {
-			const dx = session.position[0] - monster.position[0];
-			const dy = session.position[1] - monster.position[1];
-			const distance = Math.max(Math.abs(dx), Math.abs(dy));
-
-			if (distance > 1 && distance <= 8) {
+// Reserve tiles as each monster moves so later monsters cannot choose the same
+// destination (or swap into a tile still occupied at the start of their turn).
+function monsterTick(webSocket, session) {
+	if (webSocket.readyState !== 1 || session.playerHP <= 0) return;
+	const occupied = new Set([...session.monsters.values()].map(m => m.position.join(',')));
+	const packets = [];
+	for (const monster of session.monsters.values()) {
+		const dx = session.position[0] - monster.position[0];
+		const dy = session.position[1] - monster.position[1];
+		const distance = Math.max(Math.abs(dx), Math.abs(dy));
+		if (distance > 1 && distance <= 8) {
+			const candidates = [];
+			for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
+				if (!x && !y) continue;
+				const pos = [monster.position[0] + x, monster.position[1] + y];
+				const nextDistance = Math.max(Math.abs(session.position[0] - pos[0]), Math.abs(session.position[1] - pos[1]));
+				if (pos[0] >= 0 && pos[1] >= 0 && pos[0] <= 1023 && pos[1] <= 1023 &&
+				    nextDistance < distance && !occupied.has(pos.join(','))) candidates.push({ pos, nextDistance });
+			}
+			candidates.sort((a, b) => a.nextDistance - b.nextDistance);
+			if (candidates.length) {
 				const previous = monster.position;
-				monster.position = [
-					previous[0] + Math.sign(dx),
-					previous[1] + Math.sign(dy)
-				];
+				occupied.delete(previous.join(','));
+				monster.position = candidates[0].pos;
+				occupied.add(monster.position.join(','));
 				packets.push(monsterMove(monster.id, previous, monster.position));
 			}
-			else if (distance <= 1 && session.playerHP > 0) {
-				session.playerHP = Math.max(0, session.playerHP - 5);
-				packets.push(
-					entityAction(monster.id, PLAYER_GID, 5, 0),
-					statusChange(5, session.playerHP)
-				);
+		}
+		else if (distance <= 1 && session.playerHP > 0) {
+			const damage = Math.min(5, session.playerHP);
+			session.playerHP -= damage;
+			packets.push(entityAction(monster.id, PLAYER_GID, damage, 0), statusChange(5, session.playerHP));
+			if (!session.playerHP) {
+				stopAttacking(session);
+				clearTimeout(session.moveTimer);
+				session.moveTimer = null;
+				// The final hurt animation is delayed by attackMT on the client.
+				session.deathTimer = setTimeout(() => {
+					session.deathTimer = null;
+					if (webSocket.readyState === 1 && session.playerHP === 0) webSocket.send(vanish(PLAYER_GID));
+				}, ATTACK_DELAY_MS + 100);
+				session.deathTimer.unref();
+				break;
 			}
 		}
+	}
+	if (packets.length) webSocket.send(Buffer.concat(packets));
+}
 
-		if (packets.length) {
-			webSocket.send(Buffer.concat(packets));
-		}
-	}, 1000);
+function startMonsterAI(webSocket, session) {
+	if (session.monsterTimer) return;
+	session.monsterTimer = setInterval(() => monsterTick(webSocket, session), 1000);
 	session.monsterTimer.unref();
+}
+
+function revivePlayer(webSocket, session) {
+	if (session.playerHP > 0 || session.deathTimer) return;
+	session.playerHP = MAX_PLAYER_HP;
+	const payload = Buffer.alloc(6);
+	payload.writeUInt32LE(PLAYER_GID, 0);
+	webSocket.send(Buffer.concat([staticPacket(0x148, payload), statusChange(5, session.playerHP)]));
+}
+
+function potionInventory(count) {
+	const item = Buffer.alloc(10);
+	item.writeInt16LE(POTION_INDEX, 0);
+	item.writeUInt16LE(POTION_ID, 2);
+	item[4] = 0; // healing item
+	item[5] = 1; // identified
+	item.writeInt16LE(count, 6);
+	return variablePacket(0xa3, item);
+}
+
+function usePotion(webSocket, session, packet) {
+	const index = packet.readUInt16LE(2);
+	const success = index === POTION_INDEX && packet.readUInt32LE(4) === PLAYER_GID &&
+	                session.playerHP > 0 && session.potionCount > 0;
+	if (success) {
+		session.potionCount--;
+		session.playerHP = Math.min(MAX_PLAYER_HP, session.playerHP + POTION_HEAL);
+	}
+	const ack = Buffer.alloc(5);
+	ack.writeUInt16LE(index, 0);
+	ack.writeInt16LE(index === POTION_INDEX ? session.potionCount : 0, 2);
+	ack[4] = success ? 1 : 0;
+	const packets = [staticPacket(0xa8, ack)];
+	if (success) packets.push(statusChange(5, session.playerHP));
+	webSocket.send(Buffer.concat(packets));
 }
 
 function stopAttacking(session) {
@@ -451,8 +528,9 @@ function attackMonster(webSocket, session, target) {
 					name: monster.name,
 					hp: monster.maxHP,
 					maxHP: monster.maxHP,
-					position: [session.position[0] + 2, session.position[1] + 2]
+					position: findSpawnPosition(session)
 				};
+				if (!replacement.position) return;
 				session.monsters.set(replacement.id, replacement);
 				webSocket.send(Buffer.concat([monsterEntry(replacement), monsterHP(replacement)]));
 			}, 5000).unref();
@@ -461,6 +539,18 @@ function attackMonster(webSocket, session, target) {
 	}
 
 	return true;
+}
+
+function findSpawnPosition(session) {
+	const occupied = new Set([...session.monsters.values()].map(m => m.position.join(',')));
+	for (let r = 2; r <= 8; r++) {
+		for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) {
+			if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+			const pos = [session.position[0] + dx, session.position[1] + dy];
+			if (pos[0] >= 0 && pos[1] >= 0 && pos[0] <= 1023 && pos[1] <= 1023 && !occupied.has(pos.join(','))) return pos;
+		}
+	}
+	return null;
 }
 
 function sendMonsterName(webSocket, session, id) {
@@ -601,6 +691,9 @@ module.exports = {
 	handlePacket,
 	monsterEntry,
 	monsterMove,
+	monsterTick,
+	findSpawnPosition,
+	potionInventory,
 	packetLength,
 	packMove,
 	packMoveData,

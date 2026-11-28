@@ -11,6 +11,9 @@ const {
 	handlePacket,
 	monsterEntry,
 	monsterMove,
+	monsterTick,
+	findSpawnPosition,
+	potionInventory,
 	packetLength,
 	packMove,
 	packPosition,
@@ -207,4 +210,84 @@ test('weapon attack sound is set for unarmed and equipped characters', () => {
 	entity.weapon = 0;
 	pending.forEach(callback => callback());
 	assert.equal(entity.sound.attackFile, 'sound-0');
+});
+
+
+test('potion inventory and item-use requests heal, decrement and reject invalid uses', () => {
+	assert.equal(packetLength('map', 0x439, Buffer.alloc(8), 0), 8);
+	const list = potionInventory(10);
+	assert.equal(list.readUInt16LE(0), 0xa3);
+	assert.equal(list.readUInt16LE(2), 14);
+	assert.equal(list.readUInt16LE(4), 2);
+	assert.equal(list.readUInt16LE(6), 501);
+	assert.equal(list.readInt16LE(10), 10);
+	const session = { role: 'map', playerHP: 75, potionCount: 2 };
+	const messages = [];
+	const socket = { send: packet => messages.push(packet) };
+	const use = Buffer.alloc(8);
+	use.writeUInt16LE(2, 2);
+	use.writeUInt32LE(2_000_001, 4);
+	handlePacket(socket, session, 0x439, use);
+	assert.equal(session.playerHP, 100);
+	assert.equal(session.potionCount, 1);
+	assert.equal(messages[0].readUInt16LE(0), 0xa8);
+	assert.equal(messages[0].readUInt16LE(4), 1);
+	assert.equal(messages[0][6], 1);
+	assert.equal(messages[0].readUInt16LE(7), 0xb0);
+	assert.equal(messages[0].readInt32LE(11), 100);
+	session.playerHP = 0;
+	handlePacket(socket, session, 0x439, use);
+	assert.equal(messages[1][6], 0);
+	assert.equal(session.potionCount, 1);
+	session.playerHP = 50;
+	use.writeUInt16LE(99, 2);
+	handlePacket(socket, session, 0x439, use);
+	assert.equal(messages[2][6], 0);
+	assert.equal(session.playerHP, 50);
+	session.potionCount = 0;
+	use.writeUInt16LE(2, 2);
+	handlePacket(socket, session, 0x439, use);
+	assert.equal(messages[3][6], 0);
+});
+
+test('lethal monster attack sends death once, blocks actions, and permits revival', async () => {
+	const monster = { id: 3_000_001, hp: 60, maxHP: 60, position: [151, 150] };
+	const session = { role: 'map', position: [150, 150], playerHP: 5, potionCount: 2, monsters: new Map([[monster.id, monster]]) };
+	const messages = [];
+	const socket = { readyState: 1, send: packet => messages.push(packet) };
+	monsterTick(socket, session);
+	assert.equal(session.playerHP, 0);
+	monsterTick(socket, session);
+	assert.equal(messages.length, 1);
+	handlePacket(socket, session, 0x0437, Buffer.alloc(5));
+	assert.deepEqual(session.position, [150, 150]);
+	assert.equal(attackMonster(socket, session, monster.id), false);
+	await new Promise(resolve => setTimeout(resolve, 650));
+	assert.equal(messages[1].readUInt16LE(0), 0x80);
+	assert.equal(messages[1].readUInt32LE(2), 2_000_001);
+	assert.equal(messages[1][6], 1);
+	handlePacket(socket, session, 0xb2, Buffer.from([0xb2, 0, 0]));
+	assert.equal(session.playerHP, 100);
+	assert.equal(messages[2].readUInt16LE(0), 0x148);
+	assert.equal(messages[2].readUInt32LE(2), 2_000_001);
+	assert.equal(messages[2].readUInt16LE(8), 0xb0);
+	assert.equal(packetLength('map', 0xb2, Buffer.alloc(3), 0), 3);
+	assert.equal(packetLength('map', 0x292, Buffer.alloc(2), 0), 2);
+});
+
+test('monsters reserve distinct tiles while chasing and respawning', () => {
+	const monsters = [
+		{ id: 1, position: [153, 150] },
+		{ id: 2, position: [153, 151] },
+		{ id: 3, position: [153, 149] }
+	];
+	const session = { position: [150, 150], playerHP: 100, monsters: new Map(monsters.map(m => [m.id, m])) };
+	const socket = { readyState: 1, send: () => {} };
+	for (let i = 0; i < 2; i++) {
+		monsterTick(socket, session);
+		assert.equal(new Set(monsters.map(m => m.position.join(','))).size, monsters.length);
+		assert.ok(monsters.every(m => m.position.join(',') !== session.position.join(',')));
+	}
+	const spawn = findSpawnPosition(session);
+	assert.ok(!monsters.some(m => m.position.join(',') === spawn.join(',')));
 });

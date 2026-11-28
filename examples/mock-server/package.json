@@ -5,9 +5,14 @@
   "description": "Development-only Ragnarok Online protocol mock for roBrowser",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "build": "browserify peer-demo.js -o peer-demo.bundle.js"
   },
   "dependencies": {
+    "peerjs": "^1.5.5",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "browserify": "^17.0.1"
   }
 }

@@ -1,26 +1,40 @@
 # Local Ragnarok protocol mock
 
-This development-only server implements the minimum login, character selection,
-map entry, walking, public chat echo, and basic monster combat packets used by
-the local demo. Monsters chase and attack nearby players. It is not a production
-server and does not persist accounts or character state to disk. It uses one
-shared demo account, so connected clients see the same character roster.
+This development-only Ragnarok protocol mock runs in an elected browser host
+and connects clients through PeerJS data channels. It is not a production
+server and does not persist character state to disk.
 
 1. Install Node.js 18 or newer.
-2. From this directory, run `npm install` and then `npm start`.
-3. Serve the repository over HTTP and open
-   `examples/api-mock-server-frame.html`.
+2. Run `npm install` and `npm run build` in this directory. Rebuild the bundle
+   whenever the mock or PeerJS demo code changes.
+3. Serve the repository over HTTP (or HTTPS) and open
+   `examples/api-mock-server-frame.html` in a WebRTC-capable browser.
+4. To join the same room from another browser, open the same URL, optionally
+   with the same `?room=my-room` parameter. The default room is shared by
+   everyone using the default PeerJS signaling service. Use a unique room name
+   to avoid collisions with other demos.
 
-The mock listens on port `9000` and accepts the login, character, and map
-connections on that WebSocket port. The example uses a local WebSocket URL for
-HTTP pages and the matching forwarded HTTPS port when served from GitHub
-Codespaces. In Codespaces, make port `9000` visible to the browser.
+The first browser to claim the room ID hosts the mock; later browsers connect to
+it. Keep the host tab open. If it leaves, clients disconnect and must reload;
+there is no host migration or durable storage. Each connection has an isolated
+mock account and map simulation: players **do not yet see or interact with one
+another**, even when connected to the same host. A host can inspect or modify
+all game data, so this is not suitable for untrusted play.
+
+PeerJS uses its public PeerServer for signaling (including a signaling
+WebSocket); game packet traffic uses WebRTC data channels. Internet access and
+working WebRTC connectivity are required. Some networks need TURN relay support,
+which this demo does not configure. Game assets are also loaded remotely.
+
+For the legacy standalone WebSocket demo, run `npm start` and open
+`examples/api-websocket-mock-frame.html`; it still uses port 9000 and its
+existing shared in-memory roster. The PeerJS demo does not use that server.
 
 The demo logs in automatically as `demo` / `demo`. Select an empty character
 slot to create a novice with a name, hairstyle, and hair color. Names must use
 printable ASCII and be unique (case-insensitively); the mock has nine slots.
-The shared roster survives reconnects while the mock server is running, but
-resets when it restarts. Character deletion is not implemented.
+Each PeerJS connection has its own roster, which survives game reconnects
+while that peer connection remains open but resets on page reload or host loss. Character deletion is not implemented.
 
 Click a nearby monster to
 attack; continuous attacks stop when you move, cancel the lock-on, or defeat
@@ -35,7 +49,7 @@ skill point. Spend stat points in the status window and skill points to raise
 Bash up to level 10. Stats cost one point each: STR increases normal attack
 damage, VIT increases maximum HP, and INT increases maximum SP. The other
 stats can be raised but do not yet affect combat. Base levels also increase
-maximum HP and SP. Progress survives reconnects until the server restarts.
+maximum HP and SP. Progress survives game reconnects on the same PeerJS connection.
 
 Each monster drops one red potion. Click it to walk over and pick it up; it is
 added to your potion stack with a pickup animation and disappears after 60
@@ -44,7 +58,7 @@ seconds if left on the floor. On death, choose return to save point to revive in
 
 The character starts with 10 red potions in the usable inventory tab. Using one
 restores up to 40 HP and consumes it; inventory survives reconnects until the
-server restarts.
+PeerJS connection ends.
 Sounds require the client audio to be enabled and the relevant assets to be
 available.
 
@@ -66,7 +80,7 @@ fallback, so effects and their assets must be enabled to see it.
 
 Click the Potion Merchant to buy red potions for 50 zeny or sell them for 25
 zeny each; characters start with 500 zeny. Money and upgrades remain in memory
-until the server restarts, as does the potion inventory.
+while the PeerJS connection remains open, as does the potion inventory.
 Travel keeps your HP, SP, inventory and shortcuts for the current connection, but clears ground drops. Two simulated
 novice players walk back and forth; they are local decorative bots, not shared
 players and do not fight or chat. The mock does not validate map terrain for

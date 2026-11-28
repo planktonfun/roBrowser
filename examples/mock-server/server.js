@@ -21,6 +21,10 @@ const MAX_PLAYER_HP = 100;
 const POTION_INDEX = 2;
 const POTION_ID = 501;
 const POTION_HEAL = 40;
+const MAX_PLAYER_SP = 50;
+const SKILL_BASH = 5;
+const SKILL_FIRST_AID = 142;
+const SHORTCUT_COUNT = 38;
 
 const httpServer = http.createServer((request, response) => {
 	response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
@@ -47,6 +51,8 @@ httpServer.on('upgrade', (request, socket, head) => {
 			position: [150, 150],
 			playerHP: MAX_PLAYER_HP,
 			potionCount: 10,
+			playerSP: MAX_PLAYER_SP,
+			shortcuts: defaultShortcuts(),
 			deathTimer: null,
 			moveTimer: null,
 			monsterTimer: null,
@@ -120,6 +126,11 @@ function packetLength(role, id, data, offset) {
 		switch (id) {
 			case 0x0437: return 5;
 			case 0x0439: return 8;
+			case 0x083c: return 10;
+			case 0x0438: return 10;
+			case 0x0366: return 90;
+			case 0x02ba: return 11;
+			case 0x0112: return 4;
 			case 0x00b2: return 3;
 			case 0x0292: return 2;
 			case 0x0369: return 7;
@@ -169,7 +180,11 @@ function handlePacket(webSocket, session, id, packet) {
 				webSocket.send(Buffer.concat([
 					statusChange(5, session.playerHP),
 					statusChange(6, MAX_PLAYER_HP),
+					statusChange(7, session.playerSP),
+					statusChange(8, MAX_PLAYER_SP),
 					potionInventory(session.potionCount),
+					skillList(),
+					shortcutList(session.shortcuts),
 					...spawnMonsters(session)
 				]));
 				startMonsterAI(webSocket, session);
@@ -208,6 +223,21 @@ function handlePacket(webSocket, session, id, packet) {
 						}, ATTACK_DELAY_MS);
 						session.attackTimer.unref();
 					}
+				}
+			}
+			else if (id === 0x083c) {
+				useSkill(webSocket, session, packet);
+			}
+			else if (id === 0x0438 || id === 0x0366) {
+				webSocket.send(skillFailure(packet.readUInt16LE(4)));
+			}
+			else if (id === 0x0112) {
+				webSocket.send(skillFailure(packet.readUInt16LE(2)));
+			}
+			else if (id === 0x02ba) {
+				const index = packet.readUInt16LE(2);
+				if (index < SHORTCUT_COUNT && packet[4] <= 1) {
+					session.shortcuts[index] = { isSkill: packet[4], id: packet.readUInt32LE(5), count: packet.readInt16LE(9) };
 				}
 			}
 			else if (id === 0x0439) {
@@ -459,9 +489,10 @@ function startMonsterAI(webSocket, session) {
 function revivePlayer(webSocket, session) {
 	if (session.playerHP > 0 || session.deathTimer) return;
 	session.playerHP = MAX_PLAYER_HP;
+	session.playerSP = MAX_PLAYER_SP;
 	const payload = Buffer.alloc(6);
 	payload.writeUInt32LE(PLAYER_GID, 0);
-	webSocket.send(Buffer.concat([staticPacket(0x148, payload), statusChange(5, session.playerHP)]));
+	webSocket.send(Buffer.concat([staticPacket(0x148, payload), statusChange(5, session.playerHP), statusChange(7, session.playerSP)]));
 }
 
 function potionInventory(count) {
@@ -514,31 +545,120 @@ function attackMonster(webSocket, session, target) {
 	]));
 
 	if (!monster.hp) {
-		// Remove it from combat immediately, but let the final hit land before
-		// the death packet replaces the client's scheduled hurt animation.
-		session.monsters.delete(monster.id);
-		setTimeout(() => {
-			if (webSocket.readyState !== 1) return;
-			webSocket.send(vanish(monster.id));
-			setTimeout(() => {
-				if (webSocket.readyState !== 1) return;
-				const replacement = {
-					id: nextMonsterId++,
-					job: monster.job,
-					name: monster.name,
-					hp: monster.maxHP,
-					maxHP: monster.maxHP,
-					position: findSpawnPosition(session)
-				};
-				if (!replacement.position) return;
-				session.monsters.set(replacement.id, replacement);
-				webSocket.send(Buffer.concat([monsterEntry(replacement), monsterHP(replacement)]));
-			}, 5000).unref();
-		}, ATTACK_DELAY_MS + 100).unref();
+		removeDefeatedMonster(webSocket, session, monster);
 		return false;
 	}
 
 	return true;
+}
+
+function removeDefeatedMonster(webSocket, session, monster) {
+	// Let the hit land before the death animation replaces the hurt animation.
+	session.monsters.delete(monster.id);
+	setTimeout(() => {
+		if (webSocket.readyState !== 1) return;
+		webSocket.send(vanish(monster.id));
+		setTimeout(() => {
+			if (webSocket.readyState !== 1) return;
+			const replacement = {
+				id: nextMonsterId++, job: monster.job, name: monster.name,
+				hp: monster.maxHP, maxHP: monster.maxHP, position: findSpawnPosition(session)
+			};
+			if (!replacement.position) return;
+			session.monsters.set(replacement.id, replacement);
+			webSocket.send(Buffer.concat([monsterEntry(replacement), monsterHP(replacement)]));
+		}, 5000).unref();
+	}, ATTACK_DELAY_MS + 100).unref();
+}
+
+function skillList() {
+	const skills = [
+		{ id: SKILL_BASH, type: 1, cost: 8, range: 1, name: 'SM_BASH' },
+		{ id: SKILL_FIRST_AID, type: 4, cost: 3, range: 1, name: 'NV_FIRSTAID' }
+	];
+	const entries = skills.map(skill => {
+		const entry = Buffer.alloc(37);
+		entry.writeInt16LE(skill.id, 0);
+		entry.writeInt32LE(skill.type, 2);
+		entry.writeInt16LE(1, 6);
+		entry.writeInt16LE(skill.cost, 8);
+		entry.writeInt16LE(skill.range, 10);
+		writeString(entry, 12, 24, skill.name);
+		return entry;
+	});
+	return variablePacket(0x10f, Buffer.concat(entries));
+}
+
+function defaultShortcuts() {
+	const shortcuts = Array.from({ length: SHORTCUT_COUNT }, () => ({ isSkill: 0, id: 0, count: 0 }));
+	shortcuts[0] = { isSkill: 1, id: SKILL_BASH, count: 1 };
+	shortcuts[1] = { isSkill: 1, id: SKILL_FIRST_AID, count: 1 };
+	shortcuts[2] = { isSkill: 0, id: POTION_ID, count: 0 };
+	return shortcuts;
+}
+
+function shortcutList(shortcuts) {
+	const packet = Buffer.alloc(2 + SHORTCUT_COUNT * 7);
+	packet.writeUInt16LE(0x7d9, 0);
+	shortcuts.forEach((shortcut, index) => {
+		const offset = 2 + index * 7;
+		packet[offset] = shortcut.isSkill;
+		packet.writeUInt32LE(shortcut.id, offset + 1);
+		packet.writeInt16LE(shortcut.count, offset + 5);
+	});
+	return packet;
+}
+
+function skillFailure(id) {
+	const payload = Buffer.alloc(8);
+	payload.writeUInt16LE(id, 0);
+	payload[7] = 1; // generic skill failure
+	return staticPacket(0x110, payload);
+}
+
+function useSkill(webSocket, session, packet) {
+	const level = packet.readInt16LE(2);
+	const id = packet.readUInt16LE(4);
+	const target = packet.readUInt32LE(6);
+	const monster = session.monsters.get(target);
+	const cost = id === SKILL_BASH ? 8 : id === SKILL_FIRST_AID ? 3 : 0;
+	const validTarget = id === SKILL_FIRST_AID ? target === PLAYER_GID :
+		id === SKILL_BASH && monster && Math.max(Math.abs(monster.position[0] - session.position[0]),
+			Math.abs(monster.position[1] - session.position[1])) <= 1;
+	if (!cost || level !== 1 || session.playerHP <= 0 || session.playerSP < cost || !validTarget) {
+		webSocket.send(skillFailure(id));
+		return;
+	}
+	stopAttacking(session);
+	session.playerSP -= cost;
+	const packets = [statusChange(7, session.playerSP)];
+	if (id === SKILL_FIRST_AID) {
+		session.playerHP = Math.min(MAX_PLAYER_HP, session.playerHP + 5);
+		const payload = Buffer.alloc(13);
+		payload.writeUInt16LE(id, 0);
+		payload.writeInt16LE(level, 2);
+		payload.writeUInt32LE(PLAYER_GID, 4);
+		payload.writeUInt32LE(PLAYER_GID, 8);
+		payload[12] = 1;
+		packets.push(staticPacket(0x11a, payload), statusChange(5, session.playerHP));
+	}
+	else {
+		const damage = 30;
+		monster.hp = Math.max(0, monster.hp - damage);
+		const payload = Buffer.alloc(29);
+		payload.writeUInt16LE(id, 0);
+		payload.writeUInt32LE(PLAYER_GID, 2);
+		payload.writeUInt32LE(target, 6);
+		payload.writeUInt32LE(Date.now() >>> 0, 10);
+		payload.writeInt32LE(ATTACK_DELAY_MS, 14);
+		payload.writeInt32LE(ATTACK_DELAY_MS, 18);
+		payload.writeInt16LE(damage, 22);
+		payload.writeInt16LE(level, 24);
+		payload.writeInt16LE(1, 26);
+		packets.push(staticPacket(0x114, payload), monsterHP(monster));
+	}
+	webSocket.send(Buffer.concat(packets));
+	if (monster && !monster.hp) removeDefeatedMonster(webSocket, session, monster);
 }
 
 function findSpawnPosition(session) {
@@ -693,6 +813,9 @@ module.exports = {
 	monsterMove,
 	monsterTick,
 	findSpawnPosition,
+	defaultShortcuts,
+	skillList,
+	shortcutList,
 	potionInventory,
 	packetLength,
 	packMove,

@@ -13,6 +13,9 @@ const {
 	monsterMove,
 	monsterTick,
 	findSpawnPosition,
+	defaultShortcuts,
+	skillList,
+	shortcutList,
 	potionInventory,
 	packetLength,
 	packMove,
@@ -290,4 +293,98 @@ test('monsters reserve distinct tiles while chasing and respawning', () => {
 	}
 	const spawn = findSpawnPosition(session);
 	assert.ok(!monsters.some(m => m.position.join(',') === spawn.join(',')));
+});
+
+
+test('skill and hotkey packets match client layouts and shortcut changes are kept for the session', () => {
+	const skills = skillList();
+	assert.equal(skills.readUInt16LE(0), 0x10f);
+	assert.equal(skills.readUInt16LE(2), 78);
+	assert.equal(skills.readInt16LE(4), 5);
+	assert.equal(skills.readInt32LE(6), 1);
+	assert.equal(skills.readInt16LE(10), 1);
+	assert.equal(skills.readInt16LE(41), 142);
+	assert.equal(skills.readInt32LE(43), 4);
+	const session = { role: 'map', shortcuts: defaultShortcuts() };
+	let bar = shortcutList(session.shortcuts);
+	assert.equal(bar.length, 268);
+	assert.equal(bar.readUInt16LE(0), 0x7d9);
+	assert.equal(bar[2], 1);
+	assert.equal(bar.readUInt32LE(3), 5);
+	assert.equal(bar.readUInt32LE(10), 142);
+	assert.equal(bar.readUInt32LE(17), 501);
+	const change = Buffer.alloc(11);
+	change.writeUInt16LE(4, 2);
+	change[4] = 1;
+	change.writeUInt32LE(142, 5);
+	change.writeInt16LE(1, 9);
+	handlePacket({}, session, 0x2ba, change);
+	bar = shortcutList(session.shortcuts);
+	assert.equal(bar[30], 1);
+	assert.equal(bar.readUInt32LE(31), 142);
+	change.writeUInt16LE(38, 2);
+	handlePacket({}, session, 0x2ba, change);
+	assert.equal(session.shortcuts.length, 38);
+	assert.equal(packetLength('map', 0x2ba, change, 0), 11);
+});
+
+test('bash damages monsters, spends SP, and sends skill animation and death', async () => {
+	const monster = { id: 3_000_001, hp: 30, maxHP: 60, position: [151, 150] };
+	const session = { role: 'map', position: [150, 150], playerHP: 100, playerSP: 50, monsters: new Map([[monster.id, monster]]) };
+	const messages = [];
+	const socket = { readyState: 1, send: packet => messages.push(packet) };
+	const request = Buffer.alloc(10);
+	request.writeInt16LE(1, 2);
+	request.writeUInt16LE(5, 4);
+	request.writeUInt32LE(monster.id, 6);
+	assert.equal(packetLength('map', 0x83c, request, 0), 10);
+	handlePacket(socket, session, 0x83c, request);
+	assert.equal(session.playerSP, 42);
+	assert.equal(session.monsters.size, 0);
+	const response = messages[0];
+	assert.equal(response.readUInt16LE(0), 0xb0);
+	assert.equal(response.readUInt16LE(2), 7);
+	assert.equal(response.readInt32LE(4), 42);
+	assert.equal(response.readUInt16LE(8), 0x114);
+	assert.equal(response.readUInt16LE(10), 5);
+	assert.equal(response.readUInt32LE(12), 2_000_001);
+	assert.equal(response.readUInt32LE(16), monster.id);
+	assert.equal(response.readInt16LE(32), 30);
+	assert.equal(response.readInt16LE(36), 1);
+	assert.equal(response.readUInt16LE(39), 0x977);
+	await new Promise(resolve => setTimeout(resolve, 650));
+	assert.equal(messages[1].readUInt16LE(0), 0x80);
+	assert.equal(messages[1][6], 1);
+	socket.readyState = 3;
+});
+
+test('first aid heals self and invalid skills or targets fail without consuming SP', () => {
+	const monster = { id: 3_000_001, hp: 60, position: [154, 150] };
+	const session = { role: 'map', position: [150, 150], playerHP: 90, playerSP: 10, monsters: new Map([[monster.id, monster]]) };
+	const messages = [];
+	const socket = { readyState: 1, send: packet => messages.push(packet) };
+	const request = Buffer.alloc(10);
+	request.writeInt16LE(1, 2);
+	request.writeUInt16LE(142, 4);
+	request.writeUInt32LE(2_000_001, 6);
+	handlePacket(socket, session, 0x83c, request);
+	assert.equal(session.playerHP, 95);
+	assert.equal(session.playerSP, 7);
+	assert.equal(messages[0].readUInt16LE(8), 0x11a);
+	request.writeUInt16LE(5, 4);
+	request.writeUInt32LE(monster.id, 6);
+	handlePacket(socket, session, 0x83c, request);
+	assert.equal(messages[1].readUInt16LE(0), 0x110);
+	assert.equal(messages[1][8], 0);
+	assert.equal(session.playerSP, 7);
+	assert.equal(monster.hp, 60);
+	request.writeUInt16LE(999, 4);
+	handlePacket(socket, session, 0x83c, request);
+	assert.equal(messages[2].readUInt16LE(0), 0x110);
+	session.playerHP = 0;
+	request.writeUInt16LE(142, 4);
+	request.writeUInt32LE(2_000_001, 6);
+	handlePacket(socket, session, 0x83c, request);
+	assert.equal(session.playerSP, 7);
+	assert.equal(session.playerHP, 0);
 });

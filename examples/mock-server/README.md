@@ -27,6 +27,13 @@ restores up to 40 HP and consumes it; inventory is reset on a new map session.
 Sounds require the client audio to be enabled and the relevant assets to be
 available.
 
+The mock grants level 1 Bash and First Aid. The default shortcut bar binds Bash
+(F1, then click an adjacent monster), First Aid (F2), and a red potion (F3).
+You can drag skills and items to other slots; changes last for the current map
+session only. Bash costs 8 SP and deals 30 damage; First Aid costs 3 SP and
+restores up to 5 HP. SP is restored on revival, but does not regenerate. Other
+skills and skill upgrades are not implemented.
+
 Map assets are still loaded from the configured remote client, so an internet
 connection is required.
 

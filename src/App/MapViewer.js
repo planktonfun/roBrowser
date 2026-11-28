@@ -62,6 +62,18 @@ function(
 	MapViewer.spot = Session.Entity = new Entity();
 
 	MapViewer.monsters = [];
+	MapViewer.monsterTypes = [
+		{ job: 1002, name: 'Poring' },
+		{ job: 1007, name: 'Fabre' },
+		{ job: 1113, name: 'Drops' }
+	];
+	MapViewer.monsterRespawns = [];
+	MapViewer.target = null;
+	MapViewer.hp = 100;
+	MapViewer.kills = 0;
+	MapViewer.hud = null;
+	MapViewer.nextAttack = 0;
+	MapViewer.nextMove = 0;
 
 
 	/**
@@ -221,6 +233,12 @@ function(
 		MapViewer.spot.position[2] = Altitude.getCellHeight( MapViewer.spot.position[0], MapViewer.spot.position[1] );
 		MapViewer.spot.display.load = MapViewer.spot.display.TYPE.COMPLETE;
 		EntityManager.add( MapViewer.spot );
+		MapViewer.hp = 100;
+		MapViewer.kills = 0;
+		MapViewer.target = null;
+		MapViewer.nextAttack = 0;
+		MapViewer.nextMove = 0;
+		MapViewer.ensureHud();
 		MapViewer.addMonsters();
 
 		Camera.setTarget( MapViewer.spot );
@@ -228,26 +246,25 @@ function(
 
 		Camera.altitudeTo = -200;
 		Camera.zoomFinal  =  200;
+
+		Renderer.stop( MapViewer.updateGameplay );
+		Renderer.render( MapViewer.updateGameplay );
 	};
 
 	MapViewer.addMonsters = function addMonsters()
 	{
-		var monsters = [
-			{ job: 1002, name: 'Poring' },
-			{ job: 1007, name: 'Fabre' },
-			{ job: 1113, name: 'Drops' }
-		];
 		var offsets = [
 			[ 1,  0],
 			[ 0,  1],
 			[-1,  0],
 			[ 0, -1]
 		];
-		var i, j, position, entity;
+		var i, j, position;
 
 		MapViewer.monsters.length = 0;
+		MapViewer.monsterRespawns.length = 0;
 
-		for (i = 0; i < monsters.length; ++i) {
+		for (i = 0; i < MapViewer.monsterTypes.length; ++i) {
 			for (j = 0; j < offsets.length; ++j) {
 				position = findWalkableCell(
 					MapViewer.spot.position[0] + offsets[j][0],
@@ -263,25 +280,106 @@ function(
 				continue;
 			}
 
-			entity = new Entity();
-			entity.set({
-				GID:    9000000 + i,
-				sex:    0,
-				job:    monsters[i].job,
-				name:   monsters[i].name,
-				PosDir: [position[0], position[1], 0]
-			});
-			entity.display.load = entity.display.TYPE.COMPLETE;
-			entity.onMouseDown = function(){ return false; };
-			entity.onFocus = function(){ return false; };
-			entity.onFocusEnd = function(){
-				this.display.display = false;
-				this.display.remove();
-			};
-
-			MapViewer.monsters.push(entity);
-			EntityManager.add(entity);
+			MapViewer.monsters[i] = createMonster(i, position);
+			MapViewer.monsterRespawns[i] = 0;
 		}
+	};
+
+	MapViewer.ensureHud = function ensureHud()
+	{
+		if (!MapViewer.hud) {
+			MapViewer.hud = document.createElement('div');
+			MapViewer.hud.style.position = 'fixed';
+			MapViewer.hud.style.top = '12px';
+			MapViewer.hud.style.right = '12px';
+			MapViewer.hud.style.zIndex = 100;
+			MapViewer.hud.style.padding = '10px 12px';
+			MapViewer.hud.style.background = 'rgba(0, 0, 0, 0.75)';
+			MapViewer.hud.style.color = 'white';
+			MapViewer.hud.style.font = '14px Arial, sans-serif';
+			MapViewer.hud.style.pointerEvents = 'none';
+			document.body.appendChild(MapViewer.hud);
+		}
+
+		MapViewer.updateHud();
+	};
+
+	MapViewer.updateHud = function updateHud()
+	{
+		var target = MapViewer.target;
+		MapViewer.hud.textContent = 'HP ' + MapViewer.hp + '/100  |  Defeated ' + MapViewer.kills +
+			(target ? '  |  ' + target.display.name + ' ' + target.hp + '/' + target.maxHP + ' HP' : '') +
+			' - Click a monster to attack; click the ground to move.';
+	};
+
+	MapViewer.updateGameplay = function updateGameplay(tick)
+	{
+		var i, monster, distance, position;
+
+		for (i = 0; i < MapViewer.monsterTypes.length; ++i) {
+			monster = MapViewer.monsters[i];
+
+			if (!monster) {
+				if (MapViewer.monsterRespawns[i] && tick >= MapViewer.monsterRespawns[i]) {
+					position = findWalkableCell(
+						MapViewer.spot.position[0],
+						MapViewer.spot.position[1]
+					);
+
+					if (position) {
+						MapViewer.monsters[i] = createMonster(i, position);
+						MapViewer.monsterRespawns[i] = 0;
+					}
+				}
+				continue;
+			}
+
+			distance = getDistance(monster.position, MapViewer.spot.position);
+			if (MapViewer.hp > 0 && distance <= 1.5 && tick >= monster.nextAttack) {
+				MapViewer.hp = Math.max(0, MapViewer.hp - 8);
+				monster.nextAttack = tick + 1200;
+			}
+
+			if (MapViewer.hp > 0 && distance <= 8 && distance > 1.5 &&
+			    monster.action !== monster.ACTION.WALK && tick >= monster.nextMove) {
+				monster.walkTo(
+					monster.position[0],
+					monster.position[1],
+					MapViewer.spot.position[0],
+					MapViewer.spot.position[1]
+				);
+				monster.nextMove = tick + 1000;
+			}
+
+			if (MapViewer.target === monster && MapViewer.hp > 0) {
+				if (distance <= 1.5 && tick >= MapViewer.nextAttack) {
+					monster.hp = Math.max(0, monster.hp - 20);
+					monster.life.hp = monster.hp;
+					monster.life.update();
+					MapViewer.nextAttack = tick + 700;
+
+					if (!monster.hp) {
+						EntityManager.remove(monster.GID);
+						MapViewer.monsters[i] = null;
+						MapViewer.monsterRespawns[i] = tick + 4000;
+						MapViewer.target = null;
+						MapViewer.kills++;
+					}
+				}
+				else if (distance > 1.5 && MapViewer.spot.action !== MapViewer.spot.ACTION.WALK &&
+				         tick >= MapViewer.nextMove) {
+					MapViewer.spot.walkTo(
+						MapViewer.spot.position[0],
+						MapViewer.spot.position[1],
+						monster.position[0],
+						monster.position[1]
+					);
+					MapViewer.nextMove = tick + 1000;
+				}
+			}
+		}
+
+		MapViewer.updateHud();
 	};
 
 
@@ -311,7 +409,8 @@ function(
 					}
 
 					for (i = 0; i < MapViewer.monsters.length; ++i) {
-						if (cellX === Math.round(MapViewer.monsters[i].position[0]) &&
+						if (MapViewer.monsters[i] &&
+						    cellX === Math.round(MapViewer.monsters[i].position[0]) &&
 						    cellY === Math.round(MapViewer.monsters[i].position[1])) {
 							break;
 						}
@@ -327,6 +426,48 @@ function(
 		return null;
 	}
 
+	function createMonster( index, position )
+	{
+		var type = MapViewer.monsterTypes[index];
+		var entity = new Entity();
+		entity.set({
+			GID:    9000000 + index,
+			sex:    0,
+			job:    type.job,
+			name:   type.name,
+			PosDir: [position[0], position[1], 0]
+		});
+		entity.display.load = entity.display.TYPE.COMPLETE;
+		entity.hp = 60;
+		entity.maxHP = 60;
+		entity.nextAttack = Renderer.tick + 2000;
+		entity.nextMove = Renderer.tick;
+		entity.life.hp = entity.hp;
+		entity.life.hp_max = entity.maxHP;
+		entity.life.update();
+		entity.onMouseDown = function onMouseDown(){
+			MapViewer.target = this;
+			MapViewer.nextAttack = Renderer.tick;
+			MapViewer.nextMove = Renderer.tick;
+			return true;
+		};
+		entity.onFocus = function onFocus(){ return true; };
+		entity.onFocusEnd = function onFocusEnd(){
+			this.display.display = false;
+			this.display.remove();
+		};
+
+		EntityManager.add(entity);
+		return entity;
+	}
+
+	function getDistance( a, b )
+	{
+		var x = a[0] - b[0];
+		var y = a[1] - b[1];
+		return Math.sqrt(x*x + y*y);
+	}
+
 
 	/**
 	 * Overwrite Map Engine mouse down
@@ -334,6 +475,10 @@ function(
 	MapViewer.onMouseDown = function OnMouseDown()
 	{
 		if (Mouse.world.x > -1 && Mouse.world.y > -1) {
+			MapViewer.target = null;
+			if (!MapViewer.hp) {
+				MapViewer.hp = 100;
+			}
 			MapViewer.spot.walkTo(
 				MapViewer.spot.position[0],
 				MapViewer.spot.position[1],

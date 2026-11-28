@@ -1,0 +1,13 @@
+{
+  "name": "robrowser-protocol-mock",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Development-only Ragnarok Online protocol mock for roBrowser",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

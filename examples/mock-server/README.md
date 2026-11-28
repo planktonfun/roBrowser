@@ -1,0 +1,21 @@
+# Local Ragnarok protocol mock
+
+This development-only server implements the minimum login, character selection,
+map entry, walking, public chat echo, and basic monster combat packets used by
+the local demo. Monsters chase and attack nearby players. It is not a production
+server and does not persist accounts or character state.
+
+1. Install Node.js 18 or newer.
+2. From this directory, run `npm install` and then `npm start`.
+3. Serve the repository over HTTP and open
+   `examples/api-mock-server-frame.html`.
+
+The mock listens on port `9000` and accepts the login, character, and map
+connections on that WebSocket port. The example uses a local WebSocket URL for
+HTTP pages and the matching forwarded HTTPS port when served from GitHub
+Codespaces. In Codespaces, make port `9000` visible to the browser.
+
+The demo logs in automatically as `demo` / `demo`. Map assets are still loaded
+from the configured remote client, so an internet connection is required.
+
+Run the packet builder tests with `npm test`.

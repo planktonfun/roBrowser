@@ -337,3 +337,158 @@ test('shared monster respawns once for all players after the killer disconnects'
 	assert.equal(respawns[0].readUInt32LE(61), 60);
 	one.host.close(); two.host.close(); one.gateway.close(); two.gateway.close();
 });
+
+test('gateway can pause, describe its streams, and resume on a replacement transport', () => {
+	const before = [], after = [];
+	const gateway = createClientGateway(message => before.push(message));
+	let opens = 0, closes = 0;
+	const socket = gateway.open(5121, { complete: success => { if (success) opens++; }, message() {}, close: () => closes++ });
+	gateway.receive({ type: 'open', id: 1 });
+	gateway.pause();
+	socket.send(new Uint8Array([1, 2]));
+	socket.send(new Uint8Array([3]));
+	assert.deepEqual(gateway.streams(), [{ id: 1, port: 5121, connected: true }]);
+	assert.equal(before.length, 1);
+	gateway.resume(message => after.push(message));
+	assert.deepEqual(after.map(message => [...new Uint8Array(message.data)]), [[1, 2], [3]]);
+	assert.equal(opens, 1);
+	assert.equal(closes, 0);
+	socket.close();
+	assert.equal(after.at(-1).type, 'close');
+	gateway.close();
+});
+
+test('closing a paused gateway discards pending traffic and reports socket closure once', () => {
+	const sent = [];
+	const gateway = createClientGateway(message => sent.push(message));
+	let closes = 0;
+	const socket = gateway.open(5121, { complete() {}, message() {}, close: () => closes++ });
+	gateway.receive({ type: 'open', id: 1 });
+	gateway.pause(); socket.send(new Uint8Array([9])); gateway.close(); gateway.close();
+	assert.equal(closes, 1);
+	assert.equal(sent.length, 1);
+	assert.throws(() => gateway.resume(() => {}), /closed/);
+});
+
+test('quiescent world and sessions can be restored behind an existing gateway', async () => {
+	const { createWorld } = require('./peer-world');
+	const { packMove } = require('./core');
+	const world = createWorld();
+	const original = pair(world);
+	const player = connect(original, 5121);
+	const enter = Buffer.alloc(19); enter.writeUInt16LE(0x22d); enter.writeUInt32LE(2000002, 6);
+	player.socket.send(enter); original.flush();
+	player.socket.send(Buffer.from([0x7d, 0])); original.flush();
+	const snapshot = player.received[2];
+	const id = snapshot.readUInt32LE(snapshot.indexOf(Buffer.from([0x78, 0, 5])) + 3);
+	const move = Buffer.alloc(5); move.writeUInt16LE(0x437); packMove(move, 2, 152, 150);
+	player.socket.send(move); original.flush();
+	assert.ok(original.host.checkpoint().streams[0].session.moveDue);
+	await new Promise(resolve => setTimeout(resolve, 350));
+	original.flush();
+	const attack = Buffer.alloc(7); attack.writeUInt16LE(0x369); attack.writeUInt32LE(id, 2);
+	player.socket.send(attack); original.flush();
+	const worldState = world.checkpoint();
+	const playerState = original.host.checkpoint();
+	assert.equal(worldState.maps[0].monsters.find(monster => monster.id === id).hp, 40);
+	original.gateway.pause();
+	player.socket.send(attack); // buffered until the new host is attached
+	original.host.close();
+	const restoredWorld = createWorld(worldState);
+	const host = createHostLink(message => original.gateway.receive(message), restoredWorld, playerState);
+	const before = player.received.length;
+	original.gateway.resume(message => host.receive(message));
+	assert.equal(player.received.length, before + 1);
+	const hit = player.received.at(-1);
+	assert.equal(hit.readUInt16LE(0), 0x8a);
+	assert.equal(hit.readUInt32LE(35), 20); // continued from prior monster HP
+	assert.equal(player.closed, 0);
+	assert.equal(host.checkpoint().worldId, playerState.worldId);
+	host.close(); original.gateway.close();
+});
+
+test('world checkpoints restore pending deaths, drops and respawns without duplicates', async () => {
+	const { createWorld } = require('./peer-world');
+	const world = createWorld();
+	const session = { mapName: 'prontera.gat', position: [150,150], worldId: world.allocate() };
+	world.prepare(session, [150,150]);
+	const monster = [...session.monsters.values()][0];
+	world.monsterKilled(session, monster);
+	const deathState = world.checkpoint();
+	assert.equal(deathState.maps[0].tasks[0].type, 'death');
+	world.dispose();
+	deathState.maps[0].tasks[0].at = Date.now();
+	const restored = createWorld(deathState);
+	await new Promise(resolve => setTimeout(resolve, 30));
+	const dropped = restored.checkpoint();
+	assert.equal(dropped.maps[0].dying.length, 0);
+	assert.equal(dropped.maps[0].items.length, 1);
+	assert.deepEqual(dropped.maps[0].tasks.map(t => t.type).sort(), ['expiry', 'respawn']);
+	restored.dispose();
+	for (const task of dropped.maps[0].tasks) task.at = Date.now();
+	const final = createWorld(dropped);
+	await new Promise(resolve => setTimeout(resolve, 30));
+	const state = final.checkpoint();
+	assert.equal(state.maps[0].items.length, 0);
+	assert.equal(state.maps[0].tasks.length, 0);
+	assert.equal(state.maps[0].monsters.filter(m => m.id >= 7000000).length, 1);
+	final.dispose();
+});
+
+test('player movement and continuous attack timers resume after a checkpoint', async () => {
+	const { createWorld } = require('./peer-world');
+	const { packMove } = require('./core');
+	const world = createWorld(), original = pair(world), player = connect(original, 5121);
+	const enter = Buffer.alloc(19); enter.writeUInt16LE(0x22d); enter.writeUInt32LE(2000002, 6);
+	player.socket.send(enter); original.flush(); player.socket.send(Buffer.from([0x7d, 0])); original.flush();
+	const snapshot = player.received[2];
+	const id = snapshot.readUInt32LE(snapshot.indexOf(Buffer.from([0x78, 0, 5])) + 3);
+	const move = Buffer.alloc(5); move.writeUInt16LE(0x437); packMove(move, 2, 152, 150);
+	player.socket.send(move); original.flush();
+	const attack = Buffer.alloc(7); attack.writeUInt16LE(0x369); attack.writeUInt32LE(id, 2); attack[6] = 7;
+	player.socket.send(attack); original.flush();
+	const state = original.host.checkpoint();
+	assert.ok(state.streams[0].session.moveDue);
+	assert.ok(state.streams[0].session.attackDue);
+	assert.equal(state.streams[0].session.attackTarget, id);
+	const worldState = world.checkpoint();
+	original.gateway.pause(); original.host.close(); world.dispose();
+	// Resume both outstanding operations promptly in the replacement host.
+	state.streams[0].session.moveDue = Date.now();
+	state.streams[0].session.attackDue = Date.now();
+	const replacement = createWorld(worldState);
+	const host = createHostLink(msg => original.gateway.receive(msg), replacement, state);
+	const count = player.received.length;
+	original.gateway.resume(msg => host.receive(msg));
+	await new Promise(resolve => setTimeout(resolve, 30));
+	const packets = player.received.slice(count);
+	assert.ok(packets.some(packet => packet.readUInt16LE(0) === 0x88));
+	const hit = packets.find(packet => packet.readUInt16LE(0) === 0x8a);
+	assert.ok(hit); assert.equal(hit.readUInt32LE(35), 20);
+	host.close(); replacement.dispose(); original.gateway.close();
+});
+
+test('pending player death notification survives session restoration', async () => {
+	const { createWorld } = require('./peer-world');
+	const { packMove } = require('./core');
+	const world = createWorld(), original = pair(world), player = connect(original, 5121);
+	const enter = Buffer.alloc(19); enter.writeUInt16LE(0x22d); enter.writeUInt32LE(2000002, 6);
+	player.socket.send(enter); original.flush(); player.socket.send(Buffer.from([0x7d, 0])); original.flush();
+	const move = Buffer.alloc(5); move.writeUInt16LE(0x437); packMove(move, 2, 152, 150);
+	player.socket.send(move); original.flush();
+	// Tick until the first player's HP reaches zero.
+	for (let i = 0; i < 30; i++) { world.tick('prontera.gat'); original.flush(); }
+	const state = original.host.checkpoint();
+	assert.equal(state.streams[0].session.playerHP, 0);
+	assert.ok(state.streams[0].session.deathDue);
+	const worldState = world.checkpoint();
+	original.gateway.pause(); original.host.close(); world.dispose();
+	state.streams[0].session.deathDue = Date.now();
+	const replacement = createWorld(worldState);
+	const host = createHostLink(msg => original.gateway.receive(msg), replacement, state);
+	const count = player.received.length;
+	original.gateway.resume(msg => host.receive(msg));
+	await new Promise(resolve => setTimeout(resolve, 30));
+	assert.ok(player.received.slice(count).some(packet => packet.readUInt16LE(0) === 0x80 && packet.readUInt32LE(2) === 2000001));
+	host.close(); replacement.dispose(); original.gateway.close();
+});

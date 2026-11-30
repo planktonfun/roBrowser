@@ -15,21 +15,41 @@ server and does not persist character state to disk.
    to avoid collisions with other demos.
 
 The first browser to claim the room ID hosts the mock; later browsers connect to
-it. Keep the host tab open. If it leaves, clients disconnect and must reload;
-there is no host migration or durable storage. Each connection has an isolated
-mock account. Players on the same map can see each other, move, sit, chat, and
+it. If the host leaves, a remaining client attempts to become the new host
+without reloading the game. The host replicates world and session checkpoints
+to clients, which use the most recent one to restore state and reconnect their
+existing game streams. This experimental recovery is best-effort, not a
+consensus protocol or an event-sourced log: actions or timer outcomes near the
+failure can roll back or be lost, and a network partition can produce divergent
+hosts. Host clock differences can also affect restored timers. If no usable
+checkpoint is available, recovery stops instead of resetting the world. Voice
+is disabled during a handoff and can be re-enabled afterward. Each connection
+has an isolated mock account. Players on the same map can see each other, move, sit, chat, and
 see basic attack, skill, pickup, death and revival animations. Movement and
 presence are sent by the elected host; players on different maps are hidden.
 Monsters, their health and AI, combat animations, and ground loot are shared
 per map. The player who lands the killing blow receives the EXP, and the first
 valid pickup receives the item. The host remains authoritative; accounts and
-inventory are still per player. The host can inspect or modify all game data,
+inventory are still per player. Checkpoints contain all player account data
+and are sent to every peer; all participants can inspect or modify that data,
 so this is not suitable for untrusted play.
 
 PeerJS uses its public PeerServer for signaling (including a signaling
 WebSocket); game packet traffic uses WebRTC data channels. Internet access and
 working WebRTC connectivity are required. Some networks need TURN relay support,
 which this demo does not configure. Game assets are also loaded remotely.
+
+Map movement and direction inputs are sampled at approximately 60 Hz and sent
+on a 100 ms accumulator tick, in order. Other inputs flush pending movement
+first and are sent immediately; movement can wait up to one tick plus browser
+scheduling delays. The accumulator catches up after timer throttling without
+dropping queued input.
+
+Voice chat is optional and off by default. Use **Enable voice** to grant
+microphone access and speak directly to other opted-in players in the room;
+**Disable voice** stops the microphone and disconnects media calls. This is
+room-wide audio, not proximity voice. Microphone access requires HTTPS (or
+localhost), a compatible browser, and permission; some networks require TURN.
 
 For the legacy standalone WebSocket demo, run `npm start` and open
 `examples/api-websocket-mock-frame.html`; it still uses port 9000 and its

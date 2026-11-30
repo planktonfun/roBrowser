@@ -4,12 +4,15 @@
 // is assigned per peer; each isolated mock account still uses its own local AID.
 const core = require('./core');
 
-function createWorld() {
+function createWorld(checkpoint) {
+	// Restoring must not mutate the checkpoint retained by another peer.
+	if (checkpoint) checkpoint = JSON.parse(JSON.stringify(checkpoint));
 	const players = new Map();
 	const maps = new Map();
 	let nextId = 6_000_000;
 	let nextMonsterId = 7_000_000;
 	let nextDropId = 8_000_000;
+
 	function unref(timer) { if (timer && typeof timer.unref === 'function') timer.unref(); }
 	function mapPlayers(mapName) {
 		return [...players.values()].filter(entry => entry.session.mapName === mapName && entry.socket.readyState === 1);
@@ -20,12 +23,60 @@ function createWorld() {
 	function getMap(name, anchor) {
 		let map = maps.get(name);
 		if (!map) {
-			map = { name, anchor: anchor.slice(), monsters: new Map(), dying: new Map(), items: new Map(), timer: null };
+			map = { name, anchor: anchor.slice(), monsters: new Map(), dying: new Map(), items: new Map(), timer: null, tasks: new Map(), nextTaskId: 1 };
 			core.spawnMonsters({ position: map.anchor, monsters: map.monsters });
 			maps.set(name, map);
 		}
 		return map;
 	}
+	// Timed effects are data, not opaque timer handles, so a new authority can
+	// resume them from an absolute deadline after restoring a checkpoint.
+	function schedule(map, task) {
+		const id = task.id;
+		const delay = Math.max(0, task.at - Date.now());
+		const timer = setTimeout(() => {
+			map.tasks.delete(id);
+			if (task.type === 'death') {
+				const monster = task.monster;
+				map.dying.delete(monster.id);
+				const item = { id: nextDropId++, itemId: 501, position: monster.position.slice(), count: 1 };
+				map.items.set(item.id, item);
+				sendMap(map, Buffer.concat([vanish(monster.id, 1), core.groundItem(item)]));
+				addTask(map, 'expiry', { itemId: item.id }, Date.now() + 60000);
+				addTask(map, 'respawn', { monster }, Date.now() + 5000);
+			} else if (task.type === 'expiry') {
+				if (map.items.delete(task.itemId)) sendMap(map, core.itemDisappear(task.itemId));
+			} else if (task.type === 'respawn') {
+				const monster = task.monster;
+				const position = core.findSpawnPosition({ position: map.anchor, monsters: map.monsters });
+				if (!position) return;
+				const next = { id: nextMonsterId++, job: monster.job, name: monster.name, hp: monster.maxHP, maxHP: monster.maxHP, position };
+				map.monsters.set(next.id, next);
+				sendMap(map, Buffer.concat([core.monsterEntry(next), core.monsterHP(next)]));
+			}
+		}, delay);
+		map.tasks.set(id, { task, timer });
+		unref(timer);
+	}
+	function addTask(map, type, data, at) {
+		schedule(map, { id: map.nextTaskId++, type, at, ...data });
+	}
+	if (checkpoint) {
+		if (checkpoint.version !== 1 || !Array.isArray(checkpoint.maps)) throw new Error('Invalid world checkpoint');
+		nextId = checkpoint.nextId;
+		nextMonsterId = checkpoint.nextMonsterId;
+		nextDropId = checkpoint.nextDropId;
+		for (const saved of checkpoint.maps) {
+			const map = { name: saved.name, anchor: saved.anchor.slice(),
+				monsters: new Map(saved.monsters.map(monster => [monster.id, monster])),
+				dying: new Map((saved.dying || []).map(monster => [monster.id, monster])),
+				items: new Map((saved.items || []).map(item => [item.id, item])),
+				timer: null, tasks: new Map(), nextTaskId: saved.nextTaskId || 1 };
+			maps.set(saved.name, map);
+			for (const task of saved.tasks || []) schedule(map, task);
+		}
+	}
+
 	function tickMap(map) {
 		const active = mapPlayers(map.name).filter(entry => entry.session.playerHP > 0);
 		const occupied = new Set([...map.monsters.values()].map(monster => monster.position.join(',')));
@@ -81,6 +132,29 @@ function createWorld() {
 		return core.staticPacket(0x80, payload);
 	}
 	return {
+		checkpoint() {
+			return JSON.parse(JSON.stringify({ version: 1, nextId, nextMonsterId, nextDropId,
+				maps: [...maps.values()].map(map => ({ name: map.name, anchor: map.anchor,
+					monsters: [...map.monsters.values()], dying: [...map.dying.values()],
+					items: [...map.items.values()], nextTaskId: map.nextTaskId,
+					tasks: [...map.tasks.values()].map(entry => entry.task) })) }));
+		},
+		dispose() {
+			for (const map of maps.values()) {
+				clearInterval(map.timer);
+				for (const entry of map.tasks.values()) clearTimeout(entry.timer);
+				map.tasks.clear();
+			}
+			players.clear();
+		},
+		hasPlayer(session) { return players.get(session.worldId)?.session === session; },
+		restorePlayer(session, socket) {
+			if (players.has(session.worldId)) throw new Error('Duplicate restored player');
+			const map = maps.get(session.mapName);
+			if (!map) throw new Error('Restored player map is missing');
+			players.set(session.worldId, { session, socket });
+			if (!map.timer) { map.timer = setInterval(() => tickMap(map), 1000); unref(map.timer); }
+		},
 		allocate() { return nextId++; },
 		prepare(session, anchor) {
 			const map = getMap(session.mapName, anchor);
@@ -139,6 +213,12 @@ function createWorld() {
 			broadcast(session, core.variablePacket(0x8d, Buffer.concat([id, text])));
 		},
 		action(session, action) { broadcast(session, core.entityAction(session.worldId, 0, 0, action)); },
+		effect(session, effectId) {
+			const payload = Buffer.alloc(8);
+			payload.writeUInt32LE(session.worldId, 0);
+			payload.writeInt32LE(effectId, 4);
+			broadcast(session, core.staticPacket(0x1f3, payload));
+		},
 		monsterAttack(session, monster, damage) {
 			broadcast(session, Buffer.concat([
 				core.entityAction(session.worldId, monster.id, damage, 0), core.monsterHP(monster)
@@ -148,25 +228,7 @@ function createWorld() {
 			const map = maps.get(session.mapName);
 			if (!map || !map.monsters.delete(monster.id)) return;
 			map.dying.set(monster.id, monster);
-			const deathTimer = setTimeout(() => {
-				map.dying.delete(monster.id);
-				const item = { id: nextDropId++, itemId: 501, position: monster.position.slice(), count: 1 };
-				map.items.set(item.id, item);
-				sendMap(map, Buffer.concat([vanish(monster.id, 1), core.groundItem(item)]));
-				const expiry = setTimeout(() => {
-					if (map.items.delete(item.id)) sendMap(map, core.itemDisappear(item.id));
-				}, 60000);
-				unref(expiry);
-				const respawn = setTimeout(() => {
-					const position = core.findSpawnPosition({ position: map.anchor, monsters: map.monsters });
-					if (!position) return;
-					const next = { id: nextMonsterId++, job: monster.job, name: monster.name, hp: monster.maxHP, maxHP: monster.maxHP, position };
-					map.monsters.set(next.id, next);
-					sendMap(map, Buffer.concat([core.monsterEntry(next), core.monsterHP(next)]));
-				}, 5000);
-				unref(respawn);
-			}, 600);
-			unref(deathTimer);
+			addTask(map, 'death', { monster }, Date.now() + 600);
 		},
 		pickedUp(session, id) {
 			broadcast(session, Buffer.concat([core.entityAction(session.worldId, id, 0, 1), core.itemDisappear(id)]));

@@ -47,6 +47,52 @@ function openSession(socket, role, account, world, worldId) {
 	});
 }
 
+// Timer deadlines and attack targets are part of the checkpoint, rather than
+// opaque browser timer handles, so an authority can re-arm them after handoff.
+function checkpointSession(socket) {
+	const session = sessions.get(socket);
+	if (!session) throw new Error('Unknown session');
+	const state = {
+		role: session.role, position: session.position, mapName: session.mapName,
+		mapGeneration: session.mapGeneration, playerHP: session.playerHP, playerSP: session.playerSP,
+		potionCount: session.potionCount, shortcuts: session.shortcuts,
+		characterId: session.character && session.character.id,
+		sitting: !!session.sitting, shopMode: session.shopMode || null,
+		botTicks: session.botTicks || 0,
+		moveDue: session.moveDue || null, deathDue: session.deathDue || null,
+		attackDue: session.attackDue || null, attackTarget: session.attackTarget ?? null,
+		demoActors: session.demoActors ? [...session.demoActors.values()] : null,
+		joined: !!(session.world && session.world.hasPlayer(session))
+	};
+	return JSON.parse(JSON.stringify(state));
+}
+function restoreSession(socket, state, account, world, worldId) {
+	if (!state || !['login', 'character', 'map'].includes(state.role)) throw new Error('Invalid session checkpoint');
+	openSession(socket, state.role, account, world, worldId);
+	const session = sessions.get(socket);
+	Object.assign(session, {
+		position: state.position.slice(), mapName: state.mapName, mapGeneration: state.mapGeneration,
+		playerHP: state.playerHP, playerSP: state.playerSP, potionCount: state.potionCount,
+		shortcuts: JSON.parse(JSON.stringify(state.shortcuts)), sitting: state.sitting,
+		shopMode: state.shopMode, botTicks: state.botTicks
+	});
+	if (state.characterId != null) {
+		session.character = account.characters.find(character => character.id === state.characterId);
+		if (!session.character) throw new Error('Restored character is missing');
+		session.progress = getProgress(session.character);
+	}
+	if (state.demoActors) session.demoActors = new Map(state.demoActors.map(actor => [actor.id, actor]));
+	if (state.joined) {
+		if (!world || !MAPS[state.mapName]) throw new Error('Restored world map is missing');
+		world.prepare(session, MAPS[state.mapName]);
+		world.restorePlayer(session, socket);
+		startMonsterAI(socket, session);
+	}
+	if (state.moveDue) scheduleMoveStop(socket, session, state.moveDue);
+	if (state.deathDue) schedulePlayerDeath(socket, session, state.deathDue);
+	if (state.attackDue && state.attackTarget != null) scheduleAttack(socket, session, state.attackTarget, state.attackDue);
+}
+
 function closeSession(socket) {
 	const session = sessions.get(socket);
 	if (!session) return;
@@ -218,16 +264,7 @@ function handlePacket(webSocket, session, id, packet) {
 				webSocket.send(playerMove(PLAYER_GID, session.position, destination));
 				if (session.world) session.world.move(session, session.position, destination);
 				session.position = destination;
-				session.moveTimer = setTimeout(() => {
-					session.moveTimer = null;
-					if (webSocket.readyState === 1) {
-						webSocket.send(stopMove(PLAYER_GID, session.position));
-						if (session.world) session.world.stop(session);
-						const portal = session.demoActors && session.demoActors.get(PORTAL_ID);
-						if (portal && portal.position[0] === session.position[0] && portal.position[1] === session.position[1]) travelMap(webSocket, session);
-					}
-				}, Math.max(150, distance * 150));
-				unref(session.moveTimer);
+				scheduleMoveStop(webSocket, session, Date.now() + Math.max(150, distance * 150));
 			}
 			else if (id === 0x0369) {
 				stopAttacking(session);
@@ -235,10 +272,7 @@ function handlePacket(webSocket, session, id, packet) {
 				if (action === 0 || action === 7) {
 					const target = packet.readUInt32LE(2);
 					if (attackMonster(webSocket, session, target) && action === 7) {
-						session.attackTimer = setInterval(() => {
-							if (!attackMonster(webSocket, session, target)) stopAttacking(session);
-						}, ATTACK_DELAY_MS);
-						unref(session.attackTimer);
+						scheduleAttack(webSocket, session, target, Date.now() + ATTACK_DELAY_MS);
 					}
 				}
 				else if ((action === 2 || action === 3) && session.playerHP > 0) {
@@ -541,6 +575,7 @@ function travelMap(webSocket, session) {
 	clearTimeout(session.moveTimer);
 	clearInterval(session.monsterTimer);
 	session.moveTimer = null;
+	session.moveDue = null;
 	session.monsterTimer = null;
 	session.shopMode = null;
 	session.mapGeneration = (session.mapGeneration || 0) + 1;
@@ -703,16 +738,48 @@ function monsterHit(webSocket, session, monster) {
 		stopAttacking(session);
 		clearTimeout(session.moveTimer);
 		session.moveTimer = null;
-		session.deathTimer = setTimeout(() => {
-			session.deathTimer = null;
-			if (webSocket.readyState === 1 && session.playerHP === 0) {
-				webSocket.send(vanish(PLAYER_GID));
-				if (session.world) session.world.death(session);
-			}
-		}, ATTACK_DELAY_MS + 100);
-		unref(session.deathTimer);
+		session.moveDue = null;
+		schedulePlayerDeath(webSocket, session, Date.now() + ATTACK_DELAY_MS + 100);
 	}
 	return [entityAction(monster.id, PLAYER_GID, damage, 0), statusChange(5, session.playerHP)];
+}
+
+function scheduleMoveStop(webSocket, session, due) {
+	session.moveDue = due;
+	session.moveTimer = setTimeout(() => {
+		session.moveTimer = null;
+		session.moveDue = null;
+		if (webSocket.readyState === 1) {
+			webSocket.send(stopMove(PLAYER_GID, session.position));
+			if (session.world) session.world.stop(session);
+			const portal = session.demoActors && session.demoActors.get(PORTAL_ID);
+			if (portal && portal.position[0] === session.position[0] && portal.position[1] === session.position[1]) travelMap(webSocket, session);
+		}
+	}, Math.max(0, due - Date.now()));
+	unref(session.moveTimer);
+}
+function schedulePlayerDeath(webSocket, session, due) {
+	session.deathDue = due;
+	session.deathTimer = setTimeout(() => {
+		session.deathTimer = null;
+		session.deathDue = null;
+		if (webSocket.readyState === 1 && session.playerHP === 0) {
+			webSocket.send(vanish(PLAYER_GID));
+			if (session.world) session.world.death(session);
+		}
+	}, Math.max(0, due - Date.now()));
+	unref(session.deathTimer);
+}
+function scheduleAttack(webSocket, session, target, due) {
+	session.attackDue = due;
+	session.attackTarget = target;
+	session.attackTimer = setTimeout(() => {
+		session.attackTimer = null;
+		session.attackDue = null;
+		if (attackMonster(webSocket, session, target)) scheduleAttack(webSocket, session, target, Date.now() + ATTACK_DELAY_MS);
+		else stopAttacking(session);
+	}, Math.max(0, due - Date.now()));
+	unref(session.attackTimer);
 }
 
 function startMonsterAI(webSocket, session) {
@@ -728,7 +795,7 @@ function revivePlayer(webSocket, session) {
 	if (session.playerHP > 0 || session.deathTimer) return;
 	session.playerHP = maxHP(session);
 	session.playerSP = maxSP(session);
-	if (session.world) session.world.revive(session);
+	if (session.world) { session.world.revive(session); session.world.effect(session, 77); }
 	const payload = Buffer.alloc(6);
 	payload.writeUInt32LE(PLAYER_GID, 0);
 	webSocket.send(Buffer.concat([
@@ -764,6 +831,7 @@ function usePotion(webSocket, session, packet) {
 	ack[4] = success ? 1 : 0;
 	const packets = [staticPacket(0xa8, ack)];
 	if (success) {
+		if (session.world) session.world.effect(session, 78);
 		if (healed) packets.push(recovery(5, healed));
 		packets.push(statusChange(5, session.playerHP), notifyEffect(PLAYER_GID, 78));
 	}
@@ -771,8 +839,10 @@ function usePotion(webSocket, session, packet) {
 }
 
 function stopAttacking(session) {
+	session.attackDue = null;
+	session.attackTarget = null;
 	if (session.attackTimer) {
-		clearInterval(session.attackTimer);
+		clearTimeout(session.attackTimer);
 		session.attackTimer = null;
 	}
 }
@@ -928,8 +998,14 @@ function awardExperience(session) {
 		session.playerSP = maxSP(session);
 		packets.push(statusChange(6, maxHP(session)), statusChange(8, maxSP(session)), statusChange(5, session.playerHP), statusChange(7, session.playerSP), statusChange(9, progress.statusPoints), statusChange(12, progress.skillPoints), statusPacket(session));
 	}
-	if (baseLevelUp) packets.push(notifyEffect(PLAYER_GID, 371));
-	if (jobLevelUp) packets.push(notifyEffect(PLAYER_GID, 158));
+	if (baseLevelUp) {
+		if (session.world) session.world.effect(session, 371);
+		packets.push(notifyEffect(PLAYER_GID, 371));
+	}
+	if (jobLevelUp) {
+		if (session.world) session.world.effect(session, 158);
+		packets.push(notifyEffect(PLAYER_GID, 158));
+	}
 	return packets;
 }
 
@@ -1226,6 +1302,8 @@ function variablePacket(id, payload) {
 
 module.exports = {
 	openSession,
+	checkpointSession,
+	restoreSession,
 	closeSession,
 	handlePackets,
 	acceptCharacterList,

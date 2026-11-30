@@ -492,3 +492,32 @@ test('pending player death notification survives session restoration', async () 
 	assert.ok(player.received.slice(count).some(packet => packet.readUInt16LE(0) === 0x80 && packet.readUInt32LE(2) === 2000001));
 	host.close(); replacement.dispose(); original.gateway.close();
 });
+
+test('potion, resurrection and level-up effects are broadcast with the visible player ID', () => {
+	const core = require('./core');
+	const { createWorld } = require('./peer-world');
+	const world = createWorld(), receivedA = [], receivedB = [];
+	const aSocket = { readyState: 1, send: p => receivedA.push(p) };
+	const bSocket = { readyState: 1, send: p => receivedB.push(p) };
+	const a = { role: 'map', world, worldId: world.allocate(), mapName: 'prontera.gat',
+		position: [150,150], playerHP: 50, playerSP: 20, potionCount: 2, monsters: new Map(), character: { name: 'Alice' } };
+	const b = { role: 'map', world, worldId: world.allocate(), mapName: 'prontera.gat',
+		position: [150,150], playerHP: 100, monsters: new Map(), character: { name: 'Bob' } };
+	world.prepare(a, [150,150]); world.join(a, aSocket);
+	world.prepare(b, [150,150]); world.join(b, bSocket);
+	receivedA.length = 0; receivedB.length = 0;
+	const potion = Buffer.alloc(8); potion.writeUInt16LE(2, 2); potion.writeUInt32LE(2000001, 4);
+	core.handlePacket(aSocket, a, 0x439, potion);
+	assert.equal(receivedB.at(-1).readUInt16LE(0), 0x1f3);
+	assert.equal(receivedB.at(-1).readUInt32LE(2), a.worldId);
+	assert.equal(receivedB.at(-1).readInt32LE(6), 78);
+	a.playerHP = 0;
+	core.handlePacket(aSocket, a, 0xb2, Buffer.from([0xb2,0,0]));
+	assert.equal(receivedB.at(-2).readUInt16LE(0), 0x148);
+	assert.equal(receivedB.at(-1).readInt32LE(6), 77);
+	core.awardExperience(a); core.awardExperience(a);
+	assert.equal(receivedB.at(-2).readInt32LE(6), 371);
+	assert.equal(receivedB.at(-1).readInt32LE(6), 158);
+	assert.equal(receivedA.some(packet => packet.readUInt16LE(0) === 0x1f3), false); // no duplicate self-broadcast
+	world.leave(a); world.leave(b); world.dispose();
+});

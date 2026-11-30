@@ -213,6 +213,12 @@ function createWorld(checkpoint) {
 			broadcast(session, core.variablePacket(0x8d, Buffer.concat([id, text])));
 		},
 		action(session, action) { broadcast(session, core.entityAction(session.worldId, 0, 0, action)); },
+		effect(session, effectId) {
+			const payload = Buffer.alloc(8);
+			payload.writeUInt32LE(session.worldId, 0);
+			payload.writeInt32LE(effectId, 4);
+			broadcast(session, core.staticPacket(0x1f3, payload));
+		},
 		monsterAttack(session, monster, damage) {
 			broadcast(session, Buffer.concat([
 				core.entityAction(session.worldId, monster.id, damage, 0), core.monsterHP(monster)

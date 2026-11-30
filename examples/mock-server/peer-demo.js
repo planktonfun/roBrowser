@@ -208,7 +208,7 @@ function startHost(hostPeer) {
 		const local = links.get(clientId);
 		gateway.resume(message => setTimeout(() => { local.link.receive(message); publishCheckpoint(); }, 0));
 	} else {
-		gateway = createClientGateway(message => setTimeout(() => { links.get(clientId).link.receive(message); publishCheckpoint(); }, 0));
+		gateway = createClientGateway(message => setTimeout(() => { links.get(clientId).link.receive(message); publishCheckpoint(); }, 0), { inputSampling: {} });
 		createEntry(clientId);
 	}
 	recovering = false;
@@ -243,7 +243,7 @@ function joinHost() {
 				setupVoice(false);
 				const send = packet => { if (conn.open) conn.send(packet); };
 				if (gateway) gateway.resume(send);
-				else gateway = createClientGateway(send);
+				else gateway = createClientGateway(send, { inputSampling: {} });
 				recovering = false;
 				startGame();
 			} else if (message && message.type === 'resume-failed') {

@@ -233,31 +233,34 @@ define(['Utils/WebGL', 'Utils/gl-matrix', 'Core/Client'], function( WebGL, glMat
 		return function render( gl, tick )
 		{
 			var strFile, layer;
-			var i, j, keyIndex, hasMaterial;
+			var i, j, keyIndex, hasMaterial, allMaterialsReady;
 
 			strFile = Client.loadFile( this.filename );
 
-			// STR parsing and its textures load asynchronously. The viewer loops
-			// effects, but a one-shot map effect otherwise expires before its
-			// first texture arrives. Start its clock when it can actually draw.
+			// The STR viewer repeats effects, but a map effect plays once. Wait for
+			// all layers to load so a fast texture does not start (and finish) the
+			// animation before its other textures are ready.
 			if (!this.assetsReady) {
 				hasMaterial = false;
+				allMaterialsReady = !!strFile;
 				if (strFile) {
-					for (i = 0; i < strFile.layernum && !hasMaterial; i++) {
+					for (i = 0; i < strFile.layernum; i++) {
 						layer = strFile.layers[i];
 						for (j = 0; j < layer.materials.length; j++) {
-							if (layer.materials[j]) {
-								hasMaterial = true;
-								break;
-							}
+							if (layer.materials[j]) hasMaterial = true;
+							else allMaterialsReady = false;
 						}
 					}
 				}
-				if (!hasMaterial) {
+				if (!hasMaterial || !allMaterialsReady) {
 					this.waitingForAssets = true;
-					// Missing textures must not leave an effect alive forever.
-					if (tick - this.startTick > 15000) this.needCleanUp = true;
-					return;
+					// Give late layers a chance to arrive, but don't hide an otherwise
+					// usable effect for 15 seconds when one texture is missing.
+					if (hasMaterial && tick - this.startTick <= 2000) return;
+					if (!hasMaterial) {
+						if (tick - this.startTick > 15000) this.needCleanUp = true;
+						return;
+					}
 				}
 				if (this.waitingForAssets) this.startTick = Math.max(this.startTick, tick);
 				this.assetsReady = true;

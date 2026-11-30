@@ -39,6 +39,12 @@ WebSocket); game packet traffic uses WebRTC data channels. Internet access and
 working WebRTC connectivity are required. Some networks need TURN relay support,
 which this demo does not configure. Game assets are also loaded remotely.
 
+Map movement and direction inputs are sampled at approximately 60 Hz and sent
+on a 100 ms accumulator tick, in order. Other inputs flush pending movement
+first and are sent immediately; movement can wait up to one tick plus browser
+scheduling delays. The accumulator catches up after timer throttling without
+dropping queued input.
+
 Voice chat is optional and off by default. Use **Enable voice** to grant
 microphone access and speak directly to other opted-in players in the room;
 **Disable voice** stops the microphone and disconnects media calls. This is

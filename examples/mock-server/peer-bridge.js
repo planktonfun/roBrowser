@@ -4,6 +4,7 @@
 // Each link has its own account; the elected host shares player presence.
 const core = require('./core');
 const { createWorld } = require('./peer-world');
+const { createInputAccumulator } = require('./input-accumulator');
 const ROLES = { 6900: 'login', 6121: 'character', 5121: 'map' };
 const MAX_PACKET = 64 * 1024;
 
@@ -92,7 +93,7 @@ function createHostLink(send, world = createWorld(), checkpoint) {
 	};
 }
 
-function createClientGateway(send) {
+function createClientGateway(send, options = {}) {
 	let nextId = 1;
 	let closed = false;
 	let paused = false;
@@ -103,11 +104,16 @@ function createClientGateway(send) {
 		if (paused) queued.push(message);
 		else transmit(message);
 	}
+	const input = options.inputSampling ? createInputAccumulator(dispatch, options.inputSampling) : null;
+	function sendMessage(message, batchable) {
+		if (input) input.send(message, batchable);
+		else dispatch(message);
+	}
 	return {
 		// Keep the iframe's socket objects alive while the host is elected.
 		// The caller must restore the host-side sessions before resuming; this
 		// does not itself provide exactly-once delivery for in-flight packets.
-		pause() { if (!closed) paused = true; },
+		pause() { if (!closed) { paused = true; if (input) input.flush(); } },
 		streams() {
 			return [...sockets.entries()].map(([id, state]) => ({ id, port: state.port, connected: state.connected }));
 		},
@@ -115,6 +121,7 @@ function createClientGateway(send) {
 			if (closed) throw new Error('Gateway is closed');
 			if (typeof sendNext !== 'function') throw new TypeError('Expected transport send function');
 			transmit = sendNext;
+			if (input) input.flush();
 			paused = false;
 			while (queued.length && !paused && !closed) transmit(queued.shift());
 		},
@@ -126,13 +133,19 @@ function createClientGateway(send) {
 			const id = nextId++;
 			const state = { callbacks, port, connected: false };
 			sockets.set(id, state);
-			dispatch({ type: 'open', id, port });
+			sendMessage({ type: 'open', id, port }, false);
 			return {
 				send(data) {
-					if (state.connected) dispatch({ type: 'data', id, data: arrayBuffer(data) });
+					if (state.connected) {
+						const buffer = arrayBuffer(data);
+						const bytes = new Uint8Array(buffer);
+						const opcode = bytes.length >= 2 ? bytes[0] | bytes[1] << 8 : -1;
+						const batchable = port === 5121 && (opcode === 0x0437 || opcode === 0x0202);
+						sendMessage({ type: 'data', id, data: buffer }, batchable);
+					}
 				},
 				close() {
-					if (sockets.delete(id)) dispatch({ type: 'close', id });
+					if (sockets.delete(id)) sendMessage({ type: 'close', id }, false);
 					state.connected = false;
 				}
 			};
@@ -150,6 +163,7 @@ function createClientGateway(send) {
 				catch (error) { console.error('[peer mock] Invalid response:', error); }
 			}
 			else if (message.type === 'close' || message.type === 'reject') {
+				if (input) input.drop(message.id);
 				sockets.delete(message.id);
 				if (state.connected) state.callbacks.close();
 				else state.callbacks.complete(false);
@@ -159,6 +173,7 @@ function createClientGateway(send) {
 		close() {
 			if (closed) return;
 			closed = true;
+			if (input) input.close();
 			queued.length = 0;
 			for (const state of sockets.values()) {
 				if (state.connected) state.callbacks.close();

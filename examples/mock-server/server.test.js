@@ -966,3 +966,33 @@ test('merchant balance, inventory, and upgrades persist with the selected charac
 	assert.equal(next.progress.stats[2], 2);
 	assert.equal(next.playerHP, 102);
 });
+
+test('one-shot STR waits for every layer, but eventually renders available textures if some fail', () => {
+	const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path');
+	let StrEffect;
+	const animation = { frame: 0, type: 0, srcalpha: 1, destalpha: 1, angle: 0, aniframe: 0,
+		color: [1, 1, 1, 1], pos: [0, 0], uv: Array(8).fill(0), xy: Array(8).fill(0) };
+	const layers = [
+		{ materials: ['first'], anikeynum: 1, animations: [animation] },
+		{ materials: [undefined], anikeynum: 1, animations: [animation] }
+	];
+	const loaded = { fps: 10, maxKey: 5, layernum: 2, layers };
+	const code = fs.readFileSync(path.join(__dirname, '../../src/Renderer/Effects/StrEffect.js'), 'utf8');
+	vm.runInNewContext(code, { define: (deps, factory) => { StrEffect = factory({}, { mat4: { create: () => [] } }, { loadFile: () => loaded }); } });
+	const effect = new StrEffect('angel.str', [0, 0, 0], 100), drawn = [];
+	effect.renderAnimation = (gl, texture) => drawn.push(texture);
+	effect.render({}, 200);
+	effect.render({}, 1900);
+	assert.equal(drawn.length, 0);
+	layers[1].materials[0] = 'second';
+	effect.render({}, 2000);
+	assert.equal(effect.startTick, 2000);
+	assert.deepEqual(drawn, ['first', 'second']);
+	layers[1].materials[0] = undefined;
+	const partial = new StrEffect('partial.str', [0, 0, 0], 0), partialDrawn = [];
+	partial.renderAnimation = (gl, texture) => partialDrawn.push(texture);
+	partial.render({}, 2001);
+	assert.deepEqual(partialDrawn, ['first']);
+	assert.equal(partial.startTick, 2001);
+	assert.ok(!partial.needCleanUp);
+});

@@ -795,7 +795,7 @@ function revivePlayer(webSocket, session) {
 	if (session.playerHP > 0 || session.deathTimer) return;
 	session.playerHP = maxHP(session);
 	session.playerSP = maxSP(session);
-	if (session.world) session.world.revive(session);
+	if (session.world) { session.world.revive(session); session.world.effect(session, 77); }
 	const payload = Buffer.alloc(6);
 	payload.writeUInt32LE(PLAYER_GID, 0);
 	webSocket.send(Buffer.concat([
@@ -831,6 +831,7 @@ function usePotion(webSocket, session, packet) {
 	ack[4] = success ? 1 : 0;
 	const packets = [staticPacket(0xa8, ack)];
 	if (success) {
+		if (session.world) session.world.effect(session, 78);
 		if (healed) packets.push(recovery(5, healed));
 		packets.push(statusChange(5, session.playerHP), notifyEffect(PLAYER_GID, 78));
 	}
@@ -997,8 +998,14 @@ function awardExperience(session) {
 		session.playerSP = maxSP(session);
 		packets.push(statusChange(6, maxHP(session)), statusChange(8, maxSP(session)), statusChange(5, session.playerHP), statusChange(7, session.playerSP), statusChange(9, progress.statusPoints), statusChange(12, progress.skillPoints), statusPacket(session));
 	}
-	if (baseLevelUp) packets.push(notifyEffect(PLAYER_GID, 371));
-	if (jobLevelUp) packets.push(notifyEffect(PLAYER_GID, 158));
+	if (baseLevelUp) {
+		if (session.world) session.world.effect(session, 371);
+		packets.push(notifyEffect(PLAYER_GID, 371));
+	}
+	if (jobLevelUp) {
+		if (session.world) session.world.effect(session, 158);
+		packets.push(notifyEffect(PLAYER_GID, 158));
+	}
 	return packets;
 }
 

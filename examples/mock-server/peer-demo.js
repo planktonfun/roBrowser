@@ -14,6 +14,7 @@ let peer;
 let gateway;
 const links = new Set();
 let shuttingDown = false;
+let recovering = false;
 
 function setStatus(text) { status.textContent = text; }
 function stop() {
@@ -25,13 +26,23 @@ function stop() {
 	if (peer && !peer.destroyed) peer.destroy();
 }
 function fail(error) {
+	if (shuttingDown) return;
 	console.error('[PeerJS demo]', error);
 	setStatus('PeerJS connection failed: ' + (error.message || error) + '. Reload to retry.');
 	stop();
 }
+// As in the supplied auto-match example, host loss restarts the page and
+// re-runs ID election. Jitter prevents all clients from retrying in lockstep.
+function recover() {
+	if (shuttingDown || recovering) return;
+	recovering = true;
+	setStatus('Host unavailable — electing a new host. Demo progress will reset.');
+	stop();
+	setTimeout(() => window.location.reload(), 500 + Math.floor(Math.random() * 1500));
+}
 function startGame() {
 	window.RoPeerGateway = gateway;
-	setStatus((peer.id === hostId ? 'Hosting' : 'Connected to host') + ' — room ' + room + '. Keep the host tab open.');
+	setStatus((peer.id === hostId ? 'Hosting' : 'Connected to host') + ' — room ' + room + '. Host loss restarts the demo.');
 	const RO = new ROBrowser({
 		target: document.getElementById('robrowser'),
 		type: ROBrowser.TYPE.FRAME,
@@ -74,19 +85,22 @@ function startHost(hostPeer) {
 function joinHost() {
 	setStatus('Joining host for room ' + room + '...');
 	peer = new Peer();
-	peer.on('error', fail);
+	peer.on('error', error => {
+		if (error.type === 'peer-unavailable') recover();
+		else fail(error);
+	});
 	peer.on('disconnected', () => fail(new Error('Disconnected from signaling')));
 	peer.on('open', () => {
 		const conn = peer.connect(hostId, { reliable: true, serialization: 'binary' });
-		const timeout = setTimeout(() => fail(new Error('Host connection timed out')), 20000);
+		const timeout = setTimeout(recover, 20000);
 		conn.on('open', () => {
 			clearTimeout(timeout);
 			gateway = createClientGateway(message => { if (conn.open) conn.send(message); });
 			conn.on('data', message => gateway.receive(message));
 			startGame();
 		});
-		conn.on('error', error => { clearTimeout(timeout); fail(error); });
-		conn.on('close', () => { clearTimeout(timeout); if (!shuttingDown) fail(new Error('Host disconnected')); });
+		conn.on('error', error => { clearTimeout(timeout); console.warn('[PeerJS demo] Host connection error:', error); recover(); });
+		conn.on('close', () => { clearTimeout(timeout); recover(); });
 	});
 }
 function elect() {

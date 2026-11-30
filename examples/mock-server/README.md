@@ -15,9 +15,10 @@ server and does not persist character state to disk.
    to avoid collisions with other demos.
 
 The first browser to claim the room ID hosts the mock; later browsers connect to
-it. Keep the host tab open. If it leaves, clients disconnect and must reload;
-there is no host migration or durable storage. Each connection has an isolated
-mock account. Players on the same map can see each other, move, sit, chat, and
+it. If the host leaves, clients automatically reload and elect a new host, as
+in the supplied auto-match example. This is a restart, not stateful host
+migration: the world, characters, and progress are reset. Each connection has
+an isolated mock account. Players on the same map can see each other, move, sit, chat, and
 see basic attack, skill, pickup, death and revival animations. Movement and
 presence are sent by the elected host; players on different maps are hidden.
 Monsters, their health and AI, combat animations, and ground loot are shared

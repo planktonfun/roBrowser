@@ -153,6 +153,22 @@ define(function( require )
 
 
 	/**
+	 * Check if a touch event originated inside the on-screen mobile controls
+	 *
+	 * @param {Event} event
+	 * @return {boolean}
+	 */
+	function isMobileControlTarget(event)
+	{
+		if (!event || !event.target) {
+			return false;
+		}
+
+		return jQuery(event.target).closest('#MobileControls').length > 0;
+	}
+
+
+	/**
 	 * Start touching the screen
 	 * Process gesture, or action
 	 */
@@ -179,6 +195,10 @@ define(function( require )
 
 		return function onTouchStart(event)
 		{
+			if (isMobileControlTarget(event)) {
+				return;
+			}
+
 			remoteAutoFocus();
 			_touches = event.originalEvent.touches;
 			event.stopImmediatePropagation();
@@ -214,6 +234,10 @@ define(function( require )
 	 */
 	function onTouchEnd(event)
 	{
+		if (isMobileControlTarget(event)) {
+			return;
+		}
+
 		if (_processGesture) {
 			_processGesture = false;
 			KEYS.SHIFT      = false;
@@ -240,6 +264,10 @@ define(function( require )
 	 */
 	function onTouchMove(event)
 	{
+		if (isMobileControlTarget(event)) {
+			return;
+		}
+
 		event.stopImmediatePropagation();
 
 		var touches = event.originalEvent.touches;

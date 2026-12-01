@@ -123,6 +123,36 @@ define(function(require)
 	{
 		_list.length = 0;
 		this.ui.find('.container').empty();
+		ShortCut.onUpdate();
+	};
+
+
+	/**
+	 * Get slot metadata & icon for external HUDs (e.g. MobileControls)
+	 *
+	 * @param {number} index
+	 * @return {object|null}
+	 */
+	ShortCut.getSlotInfo = function getSlotInfo( index )
+	{
+		var shortcut = _list[index];
+		if (!shortcut || !shortcut.ID) {
+			return null;
+		}
+
+		var container = this.ui ? this.ui.find('.container:eq(' + index + ')') : null;
+		var imgBg     = container && container.length ? container.find('.img').css('backgroundImage') : '';
+		var name      = container && container.length ? container.find('.name').text() : '';
+		var amount    = container && container.length ? container.find('.amount').text() : '';
+
+		return {
+			index:           index,
+			isSkill:         !!shortcut.isSkill,
+			ID:              shortcut.ID,
+			count:           amount !== '' ? amount : (shortcut.count || ''),
+			name:            name,
+			backgroundImage: imgBg
+		};
 	};
 
 
@@ -325,6 +355,7 @@ define(function(require)
 			ui.find('.img').css('backgroundImage', 'url('+ url +')');
 			ui.find('.amount').text(count);
 			ui.find('.name').text(name);
+			ShortCut.onUpdate();
 		});
 	}
 
@@ -353,6 +384,7 @@ define(function(require)
 				_list[i].count   = 0;
 
 				ShortCut.onChange( i, 0, 0, 0);
+				ShortCut.onUpdate();
 			}
 		}
 	}
@@ -570,6 +602,7 @@ define(function(require)
 	 * @param {number} count
 	 */
 	ShortCut.onChange = function OnConfigUpdate(/*index, isSkill, ID, count*/){};
+	ShortCut.onUpdate = function OnShortCutUpdate(){};
 
 
 	/**

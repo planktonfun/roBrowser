@@ -50,6 +50,7 @@ define(function( require )
 	var SkillList        = require('UI/Components/SkillList/SkillList');
 	var PartyFriends     = require('UI/Components/PartyFriends/PartyFriends');
 	var Guild            = require('UI/Components/Guild/Guild');
+	var MobileControls   = require('UI/Components/MobileControls/MobileControls');
 
 
 	/**
@@ -297,6 +298,7 @@ define(function( require )
 			SkillList.append();
 			PartyFriends.append();
 			Guild.append();
+			MobileControls.append();
 
 			// Map loaded
 			Network.sendPacket(

@@ -1,0 +1,239 @@
+#MobileControls {
+	position: fixed;
+	inset: 0;
+	z-index: 60;
+	pointer-events: none;
+	touch-action: none;
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+#MobileControls .mc-toggle-btn {
+	position: fixed;
+	top: 10px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 62;
+	pointer-events: auto;
+	padding: 5px 12px;
+	border-radius: 14px;
+	border: 1px solid rgba(255, 255, 255, 0.35);
+	background: rgba(15, 20, 30, 0.65);
+	color: #f0f4f8;
+	font-size: 11px;
+	font-weight: bold;
+	letter-spacing: 0.6px;
+	cursor: pointer;
+	backdrop-filter: blur(4px);
+	-webkit-backdrop-filter: blur(4px);
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+	transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+#MobileControls .mc-toggle-btn:active {
+	background: rgba(65, 130, 220, 0.85);
+}
+
+#MobileControls.mc-hidden .mc-overlay {
+	display: none;
+}
+
+#MobileControls .mc-overlay {
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+}
+
+/* Virtual Joystick (bottom-left) */
+#MobileControls .joystick-zone {
+	position: fixed;
+	left: 20px;
+	bottom: max(20px, env(safe-area-inset-bottom, 20px));
+	width: 136px;
+	height: 136px;
+	pointer-events: auto;
+	touch-action: none;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+#MobileControls .joystick-base {
+	position: relative;
+	width: 124px;
+	height: 124px;
+	border-radius: 50%;
+	background: radial-gradient(circle, rgba(255, 255, 255, 0.08) 0%, rgba(12, 18, 28, 0.55) 75%);
+	border: 2px solid rgba(255, 255, 255, 0.3);
+	box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.45), 0 4px 14px rgba(0, 0, 0, 0.45);
+	backdrop-filter: blur(3px);
+	-webkit-backdrop-filter: blur(3px);
+}
+
+#MobileControls .joystick-ring {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	width: 44px;
+	height: 44px;
+	margin-top: -22px;
+	margin-left: -22px;
+	border-radius: 50%;
+	border: 1px dashed rgba(255, 255, 255, 0.25);
+	pointer-events: none;
+}
+
+#MobileControls .joystick-knob {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	width: 52px;
+	height: 52px;
+	margin-top: -26px;
+	margin-left: -26px;
+	border-radius: 50%;
+	background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.85), rgba(140, 175, 225, 0.72) 55%, rgba(40, 70, 115, 0.85));
+	border: 2px solid rgba(255, 255, 255, 0.75);
+	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+	transform: translate3d(0, 0, 0);
+	transition: transform 0.08s ease-out;
+	pointer-events: none;
+}
+
+#MobileControls .joystick-zone.active .joystick-knob {
+	transition: none;
+	box-shadow: 0 0 14px rgba(120, 190, 255, 0.8), 0 3px 10px rgba(0, 0, 0, 0.55);
+}
+
+/* Quick Skill Buttons (bottom-right) */
+#MobileControls .skill-pad {
+	position: fixed;
+	right: 16px;
+	bottom: max(18px, env(safe-area-inset-bottom, 18px));
+	pointer-events: auto;
+	touch-action: none;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 8px;
+}
+
+#MobileControls .skill-row-btn {
+	width: 38px;
+	height: 24px;
+	border-radius: 12px;
+	border: 1px solid rgba(255, 255, 255, 0.35);
+	background: rgba(15, 22, 34, 0.72);
+	color: #dbeafe;
+	font-size: 11px;
+	font-weight: bold;
+	cursor: pointer;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+#MobileControls .skill-row-btn:active {
+	background: rgba(65, 130, 220, 0.85);
+}
+
+#MobileControls .skill-grid {
+	display: grid;
+	grid-template-columns: repeat(3, 52px);
+	grid-template-rows: repeat(2, 52px);
+	gap: 10px;
+}
+
+#MobileControls .skill-btn {
+	position: relative;
+	width: 52px;
+	height: 52px;
+	border-radius: 50%;
+	border: 2px solid rgba(255, 255, 255, 0.38);
+	background: radial-gradient(circle at 30% 30%, rgba(45, 58, 82, 0.82), rgba(14, 20, 30, 0.86));
+	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+	cursor: pointer;
+	overflow: hidden;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transition: transform 0.08s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+#MobileControls .skill-btn.has-skill {
+	border-color: rgba(135, 200, 255, 0.75);
+}
+
+#MobileControls .skill-btn:active,
+#MobileControls .skill-btn.pressed {
+	transform: scale(0.9);
+	border-color: #ffffff;
+	box-shadow: 0 0 14px rgba(120, 190, 255, 0.85);
+}
+
+#MobileControls .skill-btn .skill-icon {
+	width: 28px;
+	height: 28px;
+	background-repeat: no-repeat;
+	background-position: center;
+	background-size: contain;
+	image-rendering: pixelated;
+	pointer-events: none;
+}
+
+#MobileControls .skill-btn .skill-hotkey {
+	position: absolute;
+	top: 3px;
+	left: 50%;
+	transform: translateX(-50%);
+	font-size: 9px;
+	font-weight: bold;
+	color: rgba(255, 255, 255, 0.75);
+	text-shadow: 0 1px 2px #000;
+	pointer-events: none;
+}
+
+#MobileControls .skill-btn .skill-count {
+	position: absolute;
+	bottom: 3px;
+	right: 7px;
+	font-size: 10px;
+	font-weight: bold;
+	color: #ffe066;
+	text-shadow: 0 1px 2px #000;
+	pointer-events: none;
+}
+
+/* Portrait mode adjustments: slightly more compact so joystick & skill pad never collide on narrow phones */
+body.portrait-mode #MobileControls .joystick-zone {
+	left: 12px;
+	bottom: max(16px, env(safe-area-inset-bottom, 16px));
+	width: 120px;
+	height: 120px;
+}
+
+body.portrait-mode #MobileControls .joystick-base {
+	width: 112px;
+	height: 112px;
+}
+
+body.portrait-mode #MobileControls .joystick-knob {
+	width: 46px;
+	height: 46px;
+	margin-top: -23px;
+	margin-left: -23px;
+}
+
+body.portrait-mode #MobileControls .skill-pad {
+	right: 10px;
+	bottom: max(16px, env(safe-area-inset-bottom, 16px));
+}
+
+body.portrait-mode #MobileControls .skill-grid {
+	grid-template-columns: repeat(3, 46px);
+	grid-template-rows: repeat(2, 46px);
+	gap: 8px;
+}
+
+body.portrait-mode #MobileControls .skill-btn {
+	width: 46px;
+	height: 46px;
+}

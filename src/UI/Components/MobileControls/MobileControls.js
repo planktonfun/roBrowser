@@ -1,0 +1,492 @@
+/**
+ * UI/Components/MobileControls/MobileControls.js
+ *
+ * On-screen virtual joystick and quick skill buttons for mobile & portrait mode
+ *
+ * This file is part of ROBrowser, Ragnarok Online in the Web Browser (http://www.robrowser.com/).
+ */
+define(function(require)
+{
+	'use strict';
+
+
+	/**
+	 * Dependencies
+	 */
+	var jQuery      = require('Utils/jquery');
+	var Events      = require('Core/Events');
+	var Preferences = require('Core/Preferences');
+	var Session     = require('Engine/SessionStorage');
+	var Network     = require('Network/NetworkManager');
+	var PACKET      = require('Network/PacketStructure');
+	var Renderer    = require('Renderer/Renderer');
+	var Camera      = require('Renderer/Camera');
+	var Altitude    = require('Renderer/Map/Altitude');
+	var UIManager   = require('UI/UIManager');
+	var UIComponent = require('UI/UIComponent');
+	var ShortCut    = require('UI/Components/ShortCut/ShortCut');
+	var htmlText    = require('text!./MobileControls.html');
+	var cssText     = require('text!./MobileControls.css');
+
+
+	/**
+	 * Create Component
+	 */
+	var MobileControls = new UIComponent( 'MobileControls', htmlText, cssText );
+
+
+	/**
+	 * Preferences
+	 */
+	var _isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+	var _preferences = Preferences.get('MobileControls', {
+		visible: _isTouchDevice || (window.innerHeight > window.innerWidth),
+		row:     0
+	}, 1.0);
+
+
+	/**
+	 * Joystick state
+	 */
+	var _joyActive    = false;
+	var _joyTouchId   = null;
+	var _joyCenterX   = 0;
+	var _joyCenterY   = 0;
+	var _joyMaxRadius = 42;
+	var _joyVecX      = 0;
+	var _joyVecY      = 0;
+	var _walkTimer    = -1;
+	var _lastWalkTick = 0;
+
+	var DEADZONE        = 0.18;
+	var WALK_STEP_CELLS = 3;
+	var WALK_INTERVAL   = 220;
+
+
+	/**
+	 * Initialize UI
+	 */
+	MobileControls.init = function init()
+	{
+		var self = this;
+
+		// Prevent click-through to game canvas
+		this.ui.on('mousedown touchstart', '.mc-toggle-btn, .joystick-zone, .skill-pad', function(event) {
+			event.stopPropagation();
+		});
+
+		// Toggle overlay visibility
+		this.ui.find('.mc-toggle-btn').on('click', function(event) {
+			event.stopPropagation();
+			_preferences.visible = !_preferences.visible;
+			_preferences.save();
+			updateVisibility();
+		});
+
+		// Switch shortcut row (R1..R4)
+		this.ui.find('.skill-row-btn').on('click', function(event) {
+			event.stopPropagation();
+			_preferences.row = (_preferences.row + 1) % 4;
+			_preferences.save();
+			refreshSkillButtons();
+		});
+
+		// Quick skill buttons (touchstart for zero-latency multi-touch, click fallback for desktop)
+		this.ui.find('.skill-btn').on('touchstart', function(event) {
+			event.preventDefault();
+			event.stopPropagation();
+			var btn = jQuery(this);
+			btn.addClass('pressed');
+			triggerSkillButton( parseInt(btn.attr('data-btn'), 10) );
+		}).on('touchend touchcancel', function(event) {
+			event.stopPropagation();
+			jQuery(this).removeClass('pressed');
+		}).on('mousedown', function(event) {
+			if (event.which !== 1) {
+				return;
+			}
+			event.stopPropagation();
+			triggerSkillButton( parseInt(jQuery(this).attr('data-btn'), 10) );
+		});
+
+		// Virtual Joystick: Touch events
+		var joyZone = this.ui.find('.joystick-zone');
+		joyZone.on('touchstart', onJoyTouchStart);
+		jQuery(window)
+			.on('touchmove.mobilecontrols',   onJoyTouchMove)
+			.on('touchend.mobilecontrols',    onJoyTouchEnd)
+			.on('touchcancel.mobilecontrols', onJoyTouchEnd);
+
+		// Virtual Joystick: Mouse fallback for desktop testing
+		joyZone.on('mousedown', onJoyMouseDown);
+		jQuery(window)
+			.on('mousemove.mobilecontrols', onJoyMouseMove)
+			.on('mouseup.mobilecontrols',   onJoyMouseUp);
+
+		// Keep skill buttons synced when ShortCut updates
+		var prevOnUpdate = ShortCut.onUpdate;
+		ShortCut.onUpdate = function() {
+			if (prevOnUpdate) {
+				prevOnUpdate();
+			}
+			refreshSkillButtons();
+		};
+
+		// Auto-show when switching into portrait mode if user hasn't explicitly hidden it
+		jQuery(window).on('ro:resize.mobilecontrols', function(event, width, height, isPortrait) {
+			if (isPortrait && !_preferences.visible && _isTouchDevice) {
+				_preferences.visible = true;
+				updateVisibility();
+			}
+		});
+
+		updateVisibility();
+		refreshSkillButtons();
+	};
+
+
+	/**
+	 * When appended to DOM
+	 */
+	MobileControls.onAppend = function onAppend()
+	{
+		updateVisibility();
+		refreshSkillButtons();
+	};
+
+
+	/**
+	 * Clean up on remove
+	 */
+	MobileControls.onRemove = function onRemove()
+	{
+		stopJoystick();
+	};
+
+
+	/**
+	 * Update visibility class
+	 */
+	function updateVisibility()
+	{
+		if (!MobileControls.ui) {
+			return;
+		}
+
+		MobileControls.ui.toggleClass('mc-hidden', !_preferences.visible);
+		MobileControls.ui.find('.mc-toggle-btn').text(_preferences.visible ? 'HIDE PAD' : 'PAD');
+	}
+
+
+	/**
+	 * Refresh the 6 quick skill buttons from ShortCut slots
+	 */
+	function refreshSkillButtons()
+	{
+		if (!MobileControls.ui) {
+			return;
+		}
+
+		var row = _preferences.row || 0;
+		MobileControls.ui.find('.skill-row-btn').text('R' + (row + 1));
+
+		MobileControls.ui.find('.skill-btn').each(function() {
+			var btn       = jQuery(this);
+			var btnIdx    = parseInt(btn.attr('data-btn'), 10);
+			var slotIndex = row * 9 + btnIdx;
+			var info      = ShortCut.getSlotInfo(slotIndex);
+
+			btn.find('.skill-hotkey').text('F' + (btnIdx + 1));
+
+			if (info) {
+				btn.addClass('has-skill');
+				btn.attr('title', info.name || '');
+				btn.find('.skill-icon').css('backgroundImage', info.backgroundImage || 'none');
+				btn.find('.skill-count').text(info.count || '');
+			}
+			else {
+				btn.removeClass('has-skill');
+				btn.attr('title', '');
+				btn.find('.skill-icon').css('backgroundImage', 'none');
+				btn.find('.skill-count').text('');
+			}
+		});
+	}
+
+
+	/**
+	 * Execute the shortcut mapped to a quick skill button
+	 *
+	 * @param {number} btnIdx 0..5
+	 */
+	function triggerSkillButton( btnIdx )
+	{
+		var row       = _preferences.row || 0;
+		var slotIndex = row * 9 + btnIdx;
+
+		ShortCut.onShortCut({ cmd: 'EXECUTE' + slotIndex });
+	}
+
+
+	/**
+	 * Start joystick tracking at a screen point
+	 */
+	function startJoystick( clientX, clientY )
+	{
+		var base = MobileControls.ui.find('.joystick-base')[0];
+		if (!base) {
+			return;
+		}
+
+		var rect = base.getBoundingClientRect();
+		_joyCenterX   = rect.left + rect.width  / 2;
+		_joyCenterY   = rect.top  + rect.height / 2;
+		_joyMaxRadius = Math.max(28, rect.width / 2 - 18);
+		_joyActive    = true;
+
+		MobileControls.ui.find('.joystick-zone').addClass('active');
+		updateJoystickPosition(clientX, clientY);
+		scheduleWalk(true);
+	}
+
+
+	/**
+	 * Update joystick knob & normalized vector
+	 */
+	function updateJoystickPosition( clientX, clientY )
+	{
+		var dx   = clientX - _joyCenterX;
+		var dy   = clientY - _joyCenterY;
+		var dist = Math.sqrt(dx * dx + dy * dy);
+
+		if (dist > _joyMaxRadius) {
+			dx = (dx / dist) * _joyMaxRadius;
+			dy = (dy / dist) * _joyMaxRadius;
+		}
+
+		_joyVecX = dx / _joyMaxRadius;
+		_joyVecY = dy / _joyMaxRadius;
+
+		MobileControls.ui.find('.joystick-knob').css(
+			'transform',
+			'translate3d(' + dx.toFixed(1) + 'px, ' + dy.toFixed(1) + 'px, 0)'
+		);
+	}
+
+
+	/**
+	 * Reset joystick to center and stop walking loop
+	 */
+	function stopJoystick()
+	{
+		_joyActive  = false;
+		_joyTouchId = null;
+		_joyVecX    = 0;
+		_joyVecY    = 0;
+
+		if (_walkTimer > -1) {
+			Events.clearTimeout(_walkTimer);
+			_walkTimer = -1;
+		}
+
+		if (MobileControls.ui) {
+			MobileControls.ui.find('.joystick-zone').removeClass('active');
+			MobileControls.ui.find('.joystick-knob').css('transform', 'translate3d(0, 0, 0)');
+		}
+	}
+
+
+	/**
+	 * Touch handlers for joystick
+	 */
+	function onJoyTouchStart(event)
+	{
+		event.preventDefault();
+		event.stopPropagation();
+
+		if (_joyActive) {
+			return;
+		}
+
+		var touch = event.originalEvent.changedTouches[0];
+		if (!touch) {
+			return;
+		}
+
+		_joyTouchId = touch.identifier;
+		startJoystick(touch.clientX, touch.clientY);
+	}
+
+	function onJoyTouchMove(event)
+	{
+		if (!_joyActive || _joyTouchId === null) {
+			return;
+		}
+
+		var touches = event.originalEvent.changedTouches;
+		for (var i = 0; i < touches.length; ++i) {
+			if (touches[i].identifier === _joyTouchId) {
+				event.preventDefault();
+				updateJoystickPosition(touches[i].clientX, touches[i].clientY);
+				break;
+			}
+		}
+	}
+
+	function onJoyTouchEnd(event)
+	{
+		if (!_joyActive || _joyTouchId === null) {
+			return;
+		}
+
+		var touches = event.originalEvent.changedTouches;
+		for (var i = 0; i < touches.length; ++i) {
+			if (touches[i].identifier === _joyTouchId) {
+				stopJoystick();
+				break;
+			}
+		}
+	}
+
+
+	/**
+	 * Mouse fallback handlers for joystick
+	 */
+	function onJoyMouseDown(event)
+	{
+		if (event.which !== 1) {
+			return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		startJoystick(event.clientX, event.clientY);
+	}
+
+	function onJoyMouseMove(event)
+	{
+		if (!_joyActive || _joyTouchId !== null) {
+			return;
+		}
+		updateJoystickPosition(event.clientX, event.clientY);
+	}
+
+	function onJoyMouseUp()
+	{
+		if (!_joyActive || _joyTouchId !== null) {
+			return;
+		}
+		stopJoystick();
+	}
+
+
+	/**
+	 * Walk loop driven by joystick vector
+	 */
+	function scheduleWalk( immediate )
+	{
+		if (!_joyActive) {
+			return;
+		}
+
+		if (immediate) {
+			processJoystickWalk();
+		}
+
+		if (_walkTimer > -1) {
+			Events.clearTimeout(_walkTimer);
+		}
+		_walkTimer = Events.setTimeout(function() {
+			_walkTimer = -1;
+			processJoystickWalk();
+			if (_joyActive) {
+				scheduleWalk(false);
+			}
+		}, WALK_INTERVAL);
+	}
+
+
+	/**
+	 * Convert joystick (dx, dy) into camera-relative RO map cell movement
+	 */
+	function processJoystickWalk()
+	{
+		if (!_joyActive || !Session.Entity) {
+			return;
+		}
+
+		var mag = Math.sqrt(_joyVecX * _joyVecX + _joyVecY * _joyVecY);
+		if (mag < DEADZONE) {
+			return;
+		}
+
+		if (_lastWalkTick + 180 > Renderer.tick) {
+			return;
+		}
+
+		// Normalize direction
+		var nx = _joyVecX / mag;
+		var ny = _joyVecY / mag;
+
+		// Rotate screen vector by Camera yaw (Camera.angle[1]) into map cell coordinates
+		var rad = (Camera.angle[1] || 0) * Math.PI / 180;
+		var cos = Math.cos(rad);
+		var sin = Math.sin(rad);
+
+		var wx = nx * cos - ny * sin;
+		var wy = nx * sin + ny * cos;
+
+		var posX = Session.Entity.position[0];
+		var posY = Session.Entity.position[1];
+
+		// If sitting, just turn to face the joystick direction
+		if (Session.Entity.action === Session.Entity.ACTION.SIT) {
+			Session.Entity.lookTo(posX + wx * 2, posY + wy * 2);
+			var dirPkt     = new PACKET.CZ.CHANGE_DIRECTION();
+			dirPkt.headDir = Session.Entity.headDir;
+			dirPkt.dir     = Session.Entity.direction;
+			Network.sendPacket(dirPkt);
+			_lastWalkTick = +Renderer.tick;
+			return;
+		}
+
+		// Find furthest walkable cell along the joystick direction (3 -> 2 -> 1 cells)
+		var destX = Math.round(posX);
+		var destY = Math.round(posY);
+		var found = false;
+
+		for (var step = WALK_STEP_CELLS; step >= 1; --step) {
+			var tx = Math.round(posX + wx * step);
+			var ty = Math.round(posY + wy * step);
+
+			if (tx === Math.round(posX) && ty === Math.round(posY)) {
+				continue;
+			}
+
+			if (Altitude.getCellType(tx, ty) & Altitude.TYPE.WALKABLE) {
+				destX = tx;
+				destY = ty;
+				found = true;
+				break;
+			}
+		}
+
+		if (!found) {
+			destX = Math.round(posX + wx);
+			destY = Math.round(posY + wy);
+		}
+
+		if (destX !== Math.round(posX) || destY !== Math.round(posY)) {
+			var pkt     = new PACKET.CZ.REQUEST_MOVE();
+			pkt.dest[0] = destX;
+			pkt.dest[1] = destY;
+			Network.sendPacket(pkt);
+			_lastWalkTick = +Renderer.tick;
+		}
+	}
+
+
+	/**
+	 * Create component and export it
+	 */
+	return UIManager.addComponent(MobileControls);
+});

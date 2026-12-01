@@ -59,6 +59,12 @@ define(function( require )
 
 
 	/**
+	 * @var {boolean} is in portrait mode (height > width)
+	 */
+	Renderer.isPortrait = false;
+
+
+	/**
 	 * @var {integer} store the last time the windows was resize (to avoid to resize the context on each 16ms)
 	 */
 	Renderer.resizeTimeOut = 0;
@@ -106,6 +112,7 @@ define(function( require )
 
 			jQuery(window)
 				.resize(this.onResize.bind(this))
+				.on('orientationchange', this.onResize.bind(this))
 				.on('contextmenu',function(){
 					return false;
 				});
@@ -169,13 +176,19 @@ define(function( require )
 	 */
 	Renderer.resize = function resize()
 	{
-		var width, height, quality;
+		var width, height, quality, aspect, fov;
 
 		width  = window.innerWidth  || document.body.offsetWidth;
 		height = window.innerHeight || document.body.offsetHeight;
 	
 		Mouse.screen.width  = this.width  = width;
 		Mouse.screen.height = this.height = height;
+
+		this.isPortrait = (this.height > this.width);
+		if (document.body) {
+			document.body.classList.toggle('portrait-mode', this.isPortrait);
+			document.body.classList.toggle('landscape-mode', !this.isPortrait);
+		}
 
 		quality = Configs.get('quality', 100) / 100;
 		width  *= quality;
@@ -188,7 +201,9 @@ define(function( require )
 
 		this.gl.viewport( 0, 0, width, height );
 
-		mat4.perspective( 15.0, width/height, 1, 1000, Camera.projection );
+		aspect = width / height;
+		fov    = aspect < 1.0 ? Math.min(26.0, 15.0 / Math.sqrt(aspect)) : 15.0;
+		mat4.perspective( fov, aspect, 1, 1000, Camera.projection );
 
 		Background.resize( this.width, this.height );
 
@@ -204,6 +219,7 @@ define(function( require )
 		 * UI/UIManager.
 		 */
 		getModule('UI/UIManager').fixResizeOverflow( this.width, this.height );
+		jQuery(window).trigger('ro:resize', [this.width, this.height, this.isPortrait]);
 	};
 
 

@@ -329,6 +329,55 @@ define(function(require)
 
 
 	/**
+	 * Auto-target a skill on a given entity (or self for self-only buffs)
+	 *
+	 * @param {Entity|null} targetEntity nearest enemy entity
+	 * @param {Entity|null} selfEntity player entity
+	 * @return {boolean} true if skill was cast
+	 */
+	SkillTargetSelection.autoTarget = function autoTarget( targetEntity, selfEntity )
+	{
+		if (!this.__active || !_skill || !_flag) {
+			return false;
+		}
+
+		// Ground / AoE / Trap skill: cast at target monster's position
+		if (_flag & (SkillTargetSelection.TYPE.PLACE | SkillTargetSelection.TYPE.TRAP)) {
+			if (!targetEntity) {
+				return false;
+			}
+			this.remove();
+			SkillTargetSelection.onUseSkillToPos(
+				_skill.SKID,
+				_skill.level,
+				Math.round(targetEntity.position[0]),
+				Math.round(targetEntity.position[1])
+			);
+			return true;
+		}
+
+		// Enemy-targeted skill
+		if (_flag & SkillTargetSelection.TYPE.ENEMY) {
+			if (!targetEntity) {
+				return false;
+			}
+			this.remove();
+			SkillTargetSelection.onUseSkillToId(_skill.SKID, _skill.level, targetEntity.GID);
+			return true;
+		}
+
+		// Self / Friend buff skill (e.g. Heal, Blessing, Increase Agi)
+		if ((_flag & (SkillTargetSelection.TYPE.SELF | SkillTargetSelection.TYPE.FRIEND)) && selfEntity) {
+			this.remove();
+			SkillTargetSelection.onUseSkillToId(_skill.SKID, _skill.level, selfEntity.GID);
+			return true;
+		}
+
+		return false;
+	};
+
+
+	/**
 	 * Functions to define
 	 */
 	SkillTargetSelection.onUseSkillToId = function onUseSkillToId(/*id, level, GID*/){};

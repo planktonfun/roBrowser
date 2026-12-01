@@ -19,12 +19,15 @@ define(function(require)
 	var Session     = require('Engine/SessionStorage');
 	var Network     = require('Network/NetworkManager');
 	var PACKET      = require('Network/PacketStructure');
-	var Renderer    = require('Renderer/Renderer');
-	var Camera      = require('Renderer/Camera');
-	var Altitude    = require('Renderer/Map/Altitude');
-	var UIManager   = require('UI/UIManager');
-	var UIComponent = require('UI/UIComponent');
-	var ShortCut    = require('UI/Components/ShortCut/ShortCut');
+	var Renderer             = require('Renderer/Renderer');
+	var Camera               = require('Renderer/Camera');
+	var Altitude             = require('Renderer/Map/Altitude');
+	var EntityManager        = require('Renderer/EntityManager');
+	var Entity               = require('Renderer/Entity/Entity');
+	var UIManager            = require('UI/UIManager');
+	var UIComponent          = require('UI/UIComponent');
+	var ShortCut             = require('UI/Components/ShortCut/ShortCut');
+	var SkillTargetSelection = require('UI/Components/SkillTargetSelection/SkillTargetSelection');
 	var htmlText    = require('text!./MobileControls.html');
 	var cssText     = require('text!./MobileControls.css');
 
@@ -91,7 +94,7 @@ define(function(require)
 			refreshSkillButtons();
 		});
 
-		// Quick skill buttons (touchstart for zero-latency multi-touch, click fallback for desktop)
+		// Quick skill buttons (touchstart for zero-latency multi-touch, mousedown fallback for desktop)
 		this.ui.find('.skill-btn').on('touchstart', function(event) {
 			event.preventDefault();
 			event.stopPropagation();
@@ -107,6 +110,23 @@ define(function(require)
 			}
 			event.stopPropagation();
 			triggerSkillButton( parseInt(jQuery(this).attr('data-btn'), 10) );
+		});
+
+		// Attack nearest monster button
+		this.ui.find('.attack-btn').on('touchstart', function(event) {
+			event.preventDefault();
+			event.stopPropagation();
+			jQuery(this).addClass('pressed');
+			attackNearestMonster();
+		}).on('touchend touchcancel', function(event) {
+			event.stopPropagation();
+			jQuery(this).removeClass('pressed');
+		}).on('mousedown', function(event) {
+			if (event.which !== 1) {
+				return;
+			}
+			event.stopPropagation();
+			attackNearestMonster();
 		});
 
 		// Virtual Joystick: Touch events
@@ -215,7 +235,69 @@ define(function(require)
 
 
 	/**
+	 * Find the nearest living monster to the player
+	 *
+	 * @return {Entity|null}
+	 */
+	function findNearestMonster()
+	{
+		if (!Session.Entity) {
+			return null;
+		}
+
+		var px = Session.Entity.position[0];
+		var py = Session.Entity.position[1];
+		var nearest = null;
+		var minDistSq = Infinity;
+
+		EntityManager.forEach(function(entity) {
+			if (!entity || entity === Session.Entity) {
+				return;
+			}
+			if (entity.objecttype !== Entity.TYPE_MOB) {
+				return;
+			}
+			if (entity.action === entity.ACTION.DIE || entity.remove_tick !== 0) {
+				return;
+			}
+
+			var dx = entity.position[0] - px;
+			var dy = entity.position[1] - py;
+			var distSq = dx * dx + dy * dy;
+
+			if (distSq < minDistSq) {
+				minDistSq = distSq;
+				nearest   = entity;
+			}
+		});
+
+		return nearest;
+	}
+
+
+	/**
+	 * Lock onto and attack the nearest monster
+	 */
+	function attackNearestMonster()
+	{
+		var mob = findNearestMonster();
+		if (!mob) {
+			return;
+		}
+
+		var prevFocus = EntityManager.getFocusEntity();
+		if (prevFocus && prevFocus !== mob) {
+			prevFocus.onFocusEnd();
+		}
+
+		EntityManager.setFocusEntity(mob);
+		mob.onFocus();
+	}
+
+
+	/**
 	 * Execute the shortcut mapped to a quick skill button
+	 * and auto-target the nearest monster if the skill requires a target
 	 *
 	 * @param {number} btnIdx 0..5
 	 */
@@ -225,6 +307,12 @@ define(function(require)
 		var slotIndex = row * 9 + btnIdx;
 
 		ShortCut.onShortCut({ cmd: 'EXECUTE' + slotIndex });
+
+		// If the skill opened target selection, auto-target the nearest monster (or self for buffs)
+		if (SkillTargetSelection.__active) {
+			var target = findNearestMonster();
+			SkillTargetSelection.autoTarget(target, Session.Entity);
+		}
 	}
 
 
@@ -428,12 +516,13 @@ define(function(require)
 		var ny = _joyVecY / mag;
 
 		// Rotate screen vector by Camera yaw (Camera.angle[1]) into map cell coordinates
+		// Screen Y is inverted relative to RO map +Y (north / up on screen)
 		var rad = (Camera.angle[1] || 0) * Math.PI / 180;
 		var cos = Math.cos(rad);
 		var sin = Math.sin(rad);
 
-		var wx = nx * cos - ny * sin;
-		var wy = nx * sin + ny * cos;
+		var wx = nx * cos + ny * sin;
+		var wy = nx * sin - ny * cos;
 
 		var posX = Session.Entity.position[0];
 		var posY = Session.Entity.position[1];

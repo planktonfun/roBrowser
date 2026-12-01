@@ -2,14 +2,89 @@
 <html>
 <head>
 	<title>roBrowser PeerJS Mock Demo</title>
-	<meta name="viewport" content="initial-scale=1.0, user-scalable=no" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+	<style>
+		html, body {
+			margin: 0;
+			padding: 0;
+			width: 100%;
+			height: 100%;
+			background: #000;
+			overflow: hidden;
+			font-family: Arial, sans-serif;
+		}
+		body {
+			display: flex;
+			align-items: center;
+			justify-content: center;
+		}
+		.demo-hud {
+			position: fixed;
+			top: 6px;
+			left: 6px;
+			z-index: 1000;
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			padding: 4px 8px;
+			border-radius: 12px;
+			background: rgba(12, 16, 24, 0.72);
+			color: #e5e7eb;
+			font-size: 11px;
+			backdrop-filter: blur(4px);
+			-webkit-backdrop-filter: blur(4px);
+			max-width: calc(100vw - 12px);
+		}
+		.demo-hud #peer-status {
+			margin: 0;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			max-width: 180px;
+		}
+		.demo-hud #voice-toggle {
+			padding: 2px 8px;
+			border-radius: 10px;
+			border: 1px solid rgba(255, 255, 255, 0.3);
+			background: rgba(35, 50, 75, 0.85);
+			color: #fff;
+			font-size: 11px;
+			cursor: pointer;
+		}
+		.demo-hud #voice-toggle:disabled {
+			opacity: 0.5;
+			cursor: default;
+		}
+		#robrowser {
+			width: min(100vw, calc(100dvh * 9 / 16));
+			height: 100dvh;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			color: #9ca3af;
+			background: #000;
+		}
+		@media (orientation: portrait) {
+			#robrowser {
+				width: 100vw;
+				height: 100dvh;
+			}
+		}
+		#robrowser iframe {
+			width: 100% !important;
+			height: 100% !important;
+			border: 0 !important;
+			display: block;
+		}
+	</style>
 	<script src="../api.js"></script>
 </head>
 <body>
-	<h1>roBrowser PeerJS Mock Demo</h1>
-	<p id="peer-status">Starting PeerJS...</p>
-	<button id="voice-toggle" type="button" disabled>Enable voice</button>
-	<span id="voice-status" role="status">Voice off</span>
+	<div class="demo-hud">
+		<p id="peer-status">Starting PeerJS...</p>
+		<button id="voice-toggle" type="button" disabled>Enable voice</button>
+		<span id="voice-status" role="status">Voice off</span>
+	</div>
 	<div id="robrowser">Waiting for a host...</div>
 	<script src="mock-server/peer-demo.bundle.js"></script>
 </body>

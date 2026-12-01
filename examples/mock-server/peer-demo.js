@@ -129,12 +129,15 @@ function startGame() {
 	setStatus((peer.id === hostId ? 'Hosting' : 'Connected to host') + ' — room ' + room + '.');
 	if (gameStarted) return;
 	gameStarted = true;
+	const target = document.getElementById('robrowser');
+	const frameHeight = (target && target.clientHeight) || window.innerHeight || 800;
+	const frameWidth = (target && target.clientWidth) || (window.innerHeight > window.innerWidth ? window.innerWidth : Math.min(window.innerWidth || 450, Math.round(frameHeight * 9 / 16)));
 	const RO = new ROBrowser({
-		target: document.getElementById('robrowser'),
+		target: target,
 		type: ROBrowser.TYPE.FRAME,
 		application: ROBrowser.APP.ONLINE,
 		remoteClient: 'https://grf.robrowser.com/',
-		width: 800, height: 600, development: true,
+		width: frameWidth, height: frameHeight, development: true,
 		autoLogin: ['demo', 'demo'],
 		servers: [{
 			display: 'PeerJS Mock', desc: 'Browser-hosted RO protocol demo',

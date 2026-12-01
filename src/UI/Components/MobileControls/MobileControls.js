@@ -66,8 +66,11 @@ define(function(require)
 	var _wasdKeys     = { w: false, a: false, s: false, d: false };
 
 	var DEADZONE        = 0.18;
-	var WALK_STEP_CELLS = 7;
-	var WALK_INTERVAL   = 450;
+	var WALK_STEP_CELLS = 5;
+	var WALK_INTERVAL   = 380;
+	var GLOBAL_COOLDOWN = 300;
+	var _lastSkillTick  = 0;
+	var _cooldownTimer  = -1;
 
 
 	/**
@@ -411,6 +414,26 @@ define(function(require)
 	 */
 	function triggerSkillButton( btnIdx )
 	{
+		var now = Date.now();
+		if (now - _lastSkillTick < GLOBAL_COOLDOWN) {
+			return;
+		}
+		_lastSkillTick = now;
+
+		if (MobileControls.ui) {
+			var skillBtns = MobileControls.ui.find('.skill-btn[data-btn]');
+			skillBtns.addClass('on-cooldown');
+			if (_cooldownTimer > -1) {
+				Events.clearTimeout(_cooldownTimer);
+			}
+			_cooldownTimer = Events.setTimeout(function() {
+				_cooldownTimer = -1;
+				if (MobileControls.ui) {
+					MobileControls.ui.find('.skill-btn[data-btn]').removeClass('on-cooldown');
+				}
+			}, GLOBAL_COOLDOWN);
+		}
+
 		var row       = _preferences.row || 0;
 		var slotIndex = row * 9 + btnIdx;
 
@@ -740,7 +763,7 @@ define(function(require)
 			return;
 		}
 
-		if (_lastWalkTick + 420 > Renderer.tick) {
+		if (_lastWalkTick + 350 > Renderer.tick) {
 			return;
 		}
 

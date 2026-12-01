@@ -196,6 +196,11 @@
 	border-color: rgba(135, 200, 255, 0.75);
 }
 
+#MobileControls .skill-btn.on-cooldown {
+	opacity: 0.55;
+	filter: grayscale(0.45);
+}
+
 #MobileControls .skill-btn:active,
 #MobileControls .skill-btn.pressed {
 	transform: scale(0.9);

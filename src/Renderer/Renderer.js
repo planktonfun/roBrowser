@@ -231,6 +231,10 @@ define(function( require )
 			document.body.classList.toggle('portrait-mode', this.isPortrait);
 			document.body.classList.toggle('landscape-mode', !this.isPortrait);
 		}
+		if (document.documentElement) {
+			var pScale = this.isPortrait ? Math.min(1, Math.max(0.45, (this.width - 12) / 600)) : 1;
+			document.documentElement.style.setProperty('--portrait-scale', pScale.toFixed(4));
+		}
 
 		quality = Configs.get('quality', 100) / 100;
 		width  *= quality;

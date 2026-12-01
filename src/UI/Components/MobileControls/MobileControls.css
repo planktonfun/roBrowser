@@ -19,8 +19,7 @@
 	pointer-events: auto;
 }
 
-#MobileControls .mc-toggle-btn,
-#MobileControls .mc-portrait-btn {
+#MobileControls .mc-voice-btn {
 	padding: 5px 12px;
 	border-radius: 14px;
 	border: 1px solid rgba(255, 255, 255, 0.35);
@@ -36,11 +35,14 @@
 	transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
 }
 
-#MobileControls .mc-toggle-btn:active,
-#MobileControls .mc-portrait-btn:active,
-#MobileControls .mc-portrait-btn.active {
+#MobileControls .mc-voice-btn:active {
 	background: rgba(65, 130, 220, 0.85);
 	border-color: rgba(255, 255, 255, 0.75);
+}
+
+#MobileControls .mc-voice-btn:disabled {
+	opacity: 0.5;
+	cursor: default;
 }
 
 #MobileControls.mc-hidden .mc-overlay {

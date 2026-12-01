@@ -19,21 +19,7 @@
 			justify-content: center;
 		}
 		.demo-hud {
-			position: fixed;
-			top: 6px;
-			left: 6px;
-			z-index: 1000;
-			display: flex;
-			align-items: center;
-			gap: 6px;
-			padding: 4px 8px;
-			border-radius: 12px;
-			background: rgba(12, 16, 24, 0.72);
-			color: #e5e7eb;
-			font-size: 11px;
-			backdrop-filter: blur(4px);
-			-webkit-backdrop-filter: blur(4px);
-			max-width: calc(100vw - 12px);
+			display: none !important;
 		}
 		.demo-hud #peer-status {
 			margin: 0;
@@ -80,7 +66,7 @@
 	<script src="../api.js"></script>
 </head>
 <body>
-	<div class="demo-hud">
+	<div class="demo-hud" hidden>
 		<p id="peer-status">Starting PeerJS...</p>
 		<button id="voice-toggle" type="button" disabled>Enable voice</button>
 		<span id="voice-status" role="status">Voice off</span>

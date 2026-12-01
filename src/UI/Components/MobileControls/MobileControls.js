@@ -41,12 +41,13 @@ define(function(require)
 	/**
 	 * Preferences
 	 */
-	var _isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 	var _preferences = Preferences.get('MobileControls', {
-		visible:  _isTouchDevice || (window.innerHeight > window.innerWidth),
-		portrait: false,
+		visible:  true,
+		portrait: true,
 		row:      0
-	}, 1.0);
+	}, 2.0);
+	var _voiceAvailable = false;
+	var _voiceEnabled = false;
 
 
 	/**
@@ -85,26 +86,24 @@ define(function(require)
 			event.stopPropagation();
 		});
 
-		// Toggle overlay visibility
-		this.ui.find('.mc-toggle-btn').on('click', function(event) {
+		this.ui.find('.mc-voice-btn').on('click', function(event) {
 			event.stopPropagation();
-			_preferences.visible = !_preferences.visible;
-			_preferences.save();
-			if (!_preferences.visible) {
-				stopWASD();
-				stopJoystick();
+			if (window.top !== window) {
+				window.top.postMessage({ type: 'robrowser-demo-voice-toggle' }, window.location.origin);
 			}
-			updateVisibility();
 		});
-
-		// Toggle portrait mode
-		this.ui.find('.mc-portrait-btn').on('click', function(event) {
-			event.stopPropagation();
-			_preferences.portrait = !_preferences.portrait;
-			_preferences.save();
-			Renderer.setPortraitMode(_preferences.portrait);
-			updateVisibility();
+		window.addEventListener('message', function(event) {
+			if (event.source !== window.top || event.origin !== window.location.origin ||
+				!event.data || event.data.type !== 'robrowser-demo-voice-state') {
+				return;
+			}
+			_voiceAvailable = event.data.available === true;
+			_voiceEnabled = event.data.enabled === true;
+			updateVoiceButton();
 		});
+		if (window.top !== window) {
+			window.top.postMessage({ type: 'robrowser-demo-voice-state-request' }, window.location.origin);
+		}
 
 		// Switch shortcut row (R1..R4)
 		this.ui.find('.skill-row-btn').on('click', function(event) {
@@ -192,14 +191,6 @@ define(function(require)
 			refreshSkillButtons();
 		};
 
-		// Auto-show when switching into portrait mode if user hasn't explicitly hidden it
-		jQuery(window).on('ro:resize.mobilecontrols', function(event, width, height, isPortrait) {
-			if (isPortrait && !_preferences.visible && _isTouchDevice) {
-				_preferences.visible = true;
-				updateVisibility();
-			}
-		});
-
 		updateVisibility();
 		refreshSkillButtons();
 	};
@@ -238,8 +229,18 @@ define(function(require)
 		}
 
 		MobileControls.ui.toggleClass('mc-hidden', !_preferences.visible);
-		MobileControls.ui.find('.mc-toggle-btn').text(_preferences.visible ? 'HIDE PAD' : 'PAD');
-		MobileControls.ui.find('.mc-portrait-btn').toggleClass('active', !!_preferences.portrait);
+		updateVoiceButton();
+	}
+
+	function updateVoiceButton()
+	{
+		if (!MobileControls.ui) {
+			return;
+		}
+
+		MobileControls.ui.find('.mc-voice-btn')
+			.prop('hidden', !_voiceAvailable)
+			.text(_voiceEnabled ? 'Disable voice' : 'Enable voice');
 	}
 
 

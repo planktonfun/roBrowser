@@ -27,8 +27,17 @@ let checkpointTimer;
 let gameStarted = false;
 let shuttingDown = false;
 let recovering = false;
+let gameWindow;
 
 function setStatus(text) { status.textContent = text; }
+function publishVoiceState() {
+	if (!gameWindow) return;
+	gameWindow.postMessage({
+		type: 'robrowser-demo-voice-state',
+		available: !voiceButton.disabled,
+		enabled: !!(voice && voice.enabled)
+	}, window.location.origin);
+}
 function stop() {
 	if (shuttingDown) return;
 	shuttingDown = true;
@@ -60,6 +69,7 @@ function recover() {
 	if (gateway) gateway.pause();
 	if (voice) { voice.close(); voice = null; }
 	voiceButton.disabled = true;
+	publishVoiceState();
 	hostConnection = null;
 	if (peer && !peer.destroyed) peer.destroy();
 	setTimeout(() => { if (!shuttingDown) elect(); }, 500 + Math.floor(Math.random() * 1500));
@@ -113,6 +123,7 @@ function setupVoice(isHost) {
 		onStatus: text => { voiceStatus.textContent = text; },
 		onChange: enabled => {
 			voiceButton.textContent = enabled ? 'Disable voice' : 'Enable voice';
+			publishVoiceState();
 			if (isHost) {
 				const entry = voicePeers.get(peer.id);
 				if (entry) { entry.enabled = enabled; publishVoiceDirectory(); }
@@ -120,6 +131,7 @@ function setupVoice(isHost) {
 		}
 	});
 	voiceButton.disabled = false;
+	publishVoiceState();
 	voiceButton.onclick = () => { if (voice.enabled) voice.disable(); else void voice.enable(); };
 	if (isHost) { voicePeers.set(peer.id, { enabled: false }); publishVoiceDirectory(); }
 }
@@ -147,6 +159,8 @@ function startGame() {
 		skipServerList: true, skipIntro: true
 	});
 	RO.start();
+	gameWindow = RO._APP;
+	publishVoiceState();
 }
 function acceptConnection(conn) {
 	let attached;
@@ -281,4 +295,11 @@ function elect() {
 	});
 }
 window.addEventListener('beforeunload', stop);
+window.addEventListener('message', event => {
+	if (event.source !== gameWindow || event.origin !== window.location.origin || !event.data) {
+		return;
+	}
+	if (event.data.type === 'robrowser-demo-voice-state-request') publishVoiceState();
+	else if (event.data.type === 'robrowser-demo-voice-toggle' && !voiceButton.disabled) voiceButton.click();
+});
 elect();

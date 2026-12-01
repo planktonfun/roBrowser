@@ -62,8 +62,8 @@ define(function(require)
 	var _lastWalkTick = 0;
 
 	var DEADZONE        = 0.18;
-	var WALK_STEP_CELLS = 3;
-	var WALK_INTERVAL   = 220;
+	var WALK_STEP_CELLS = 7;
+	var WALK_INTERVAL   = 450;
 
 
 	/**
@@ -95,7 +95,7 @@ define(function(require)
 		});
 
 		// Quick skill buttons (touchstart for zero-latency multi-touch, mousedown fallback for desktop)
-		this.ui.find('.skill-btn').on('touchstart', function(event) {
+		this.ui.find('.skill-btn[data-btn]').on('touchstart', function(event) {
 			event.preventDefault();
 			event.stopPropagation();
 			var btn = jQuery(this);
@@ -112,7 +112,7 @@ define(function(require)
 			triggerSkillButton( parseInt(jQuery(this).attr('data-btn'), 10) );
 		});
 
-		// Attack nearest monster button
+		// Attack nearest monster button (inside quick skills grid)
 		this.ui.find('.attack-btn').on('touchstart', function(event) {
 			event.preventDefault();
 			event.stopPropagation();
@@ -127,6 +127,23 @@ define(function(require)
 			}
 			event.stopPropagation();
 			attackNearestMonster();
+		});
+
+		// Pickup nearest item button (inside quick skills grid)
+		this.ui.find('.pickup-btn').on('touchstart', function(event) {
+			event.preventDefault();
+			event.stopPropagation();
+			jQuery(this).addClass('pressed');
+			pickupNearestItem();
+		}).on('touchend touchcancel', function(event) {
+			event.stopPropagation();
+			jQuery(this).removeClass('pressed');
+		}).on('mousedown', function(event) {
+			if (event.which !== 1) {
+				return;
+			}
+			event.stopPropagation();
+			pickupNearestItem();
 		});
 
 		// Virtual Joystick: Touch events
@@ -210,7 +227,7 @@ define(function(require)
 		var row = _preferences.row || 0;
 		MobileControls.ui.find('.skill-row-btn').text('R' + (row + 1));
 
-		MobileControls.ui.find('.skill-btn').each(function() {
+		MobileControls.ui.find('.skill-btn[data-btn]').each(function() {
 			var btn       = jQuery(this);
 			var btnIdx    = parseInt(btn.attr('data-btn'), 10);
 			var slotIndex = row * 9 + btnIdx;
@@ -292,6 +309,72 @@ define(function(require)
 
 		EntityManager.setFocusEntity(mob);
 		mob.onFocus();
+	}
+
+
+	/**
+	 * Find the nearest dropped item to the player
+	 *
+	 * @return {Entity|null}
+	 */
+	function findNearestItem()
+	{
+		if (!Session.Entity) {
+			return null;
+		}
+
+		var px = Session.Entity.position[0];
+		var py = Session.Entity.position[1];
+		var nearest = null;
+		var minDistSq = Infinity;
+
+		EntityManager.forEach(function(entity) {
+			if (!entity || entity.objecttype !== Entity.TYPE_ITEM || entity.remove_tick !== 0) {
+				return;
+			}
+
+			var dx = entity.position[0] - px;
+			var dy = entity.position[1] - py;
+			var distSq = dx * dx + dy * dy;
+
+			if (distSq < minDistSq) {
+				minDistSq = distSq;
+				nearest   = entity;
+			}
+		});
+
+		return nearest;
+	}
+
+
+	/**
+	 * Pick up the nearest dropped item (walking to it if out of reach)
+	 */
+	function pickupNearestItem()
+	{
+		var item = findNearestItem();
+		if (!item || !Session.Entity) {
+			return;
+		}
+
+		var pkt   = new PACKET.CZ.ITEM_PICKUP();
+		pkt.ITAID = item.GID;
+
+		var dx = item.position[0] - Session.Entity.position[0];
+		var dy = item.position[1] - Session.Entity.position[1];
+
+		if (Math.sqrt(dx * dx + dy * dy) > 2) {
+			Session.moveAction = pkt;
+
+			var movePkt     = new PACKET.CZ.REQUEST_MOVE();
+			movePkt.dest[0] = Math.round(item.position[0]);
+			movePkt.dest[1] = Math.round(item.position[1]);
+			Network.sendPacket(movePkt);
+			return;
+		}
+
+		Network.sendPacket(pkt);
+		Session.Entity.lookTo(item.position[0], item.position[1]);
 	}
 
 
@@ -507,7 +590,7 @@ define(function(require)
 			return;
 		}
 
-		if (_lastWalkTick + 180 > Renderer.tick) {
+		if (_lastWalkTick + 420 > Renderer.tick) {
 			return;
 		}
 

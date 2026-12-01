@@ -8,13 +8,19 @@
 	user-select: none;
 }
 
-#MobileControls .mc-toggle-btn {
+#MobileControls .mc-top-bar {
 	position: fixed;
 	top: 10px;
 	left: 50%;
 	transform: translateX(-50%);
 	z-index: 62;
+	display: flex;
+	gap: 6px;
 	pointer-events: auto;
+}
+
+#MobileControls .mc-toggle-btn,
+#MobileControls .mc-portrait-btn {
 	padding: 5px 12px;
 	border-radius: 14px;
 	border: 1px solid rgba(255, 255, 255, 0.35);
@@ -27,11 +33,14 @@
 	backdrop-filter: blur(4px);
 	-webkit-backdrop-filter: blur(4px);
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-	transition: background 0.15s ease, opacity 0.15s ease;
+	transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
 }
 
-#MobileControls .mc-toggle-btn:active {
+#MobileControls .mc-toggle-btn:active,
+#MobileControls .mc-portrait-btn:active,
+#MobileControls .mc-portrait-btn.active {
 	background: rgba(65, 130, 220, 0.85);
+	border-color: rgba(255, 255, 255, 0.75);
 }
 
 #MobileControls.mc-hidden .mc-overlay {

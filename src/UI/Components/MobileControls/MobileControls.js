@@ -43,13 +43,14 @@ define(function(require)
 	 */
 	var _isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 	var _preferences = Preferences.get('MobileControls', {
-		visible: _isTouchDevice || (window.innerHeight > window.innerWidth),
-		row:     0
+		visible:  _isTouchDevice || (window.innerHeight > window.innerWidth),
+		portrait: false,
+		row:      0
 	}, 1.0);
 
 
 	/**
-	 * Joystick state
+	 * Joystick & WASD state
 	 */
 	var _joyActive    = false;
 	var _joyTouchId   = null;
@@ -60,6 +61,9 @@ define(function(require)
 	var _joyVecY      = 0;
 	var _walkTimer    = -1;
 	var _lastWalkTick = 0;
+
+	var _wasdActive   = false;
+	var _wasdKeys     = { w: false, a: false, s: false, d: false };
 
 	var DEADZONE        = 0.18;
 	var WALK_STEP_CELLS = 7;
@@ -74,7 +78,7 @@ define(function(require)
 		var self = this;
 
 		// Prevent click-through to game canvas
-		this.ui.on('mousedown touchstart', '.mc-toggle-btn, .joystick-zone, .skill-pad', function(event) {
+		this.ui.on('mousedown touchstart', '.mc-top-bar, .joystick-zone, .skill-pad', function(event) {
 			event.stopPropagation();
 		});
 
@@ -83,6 +87,19 @@ define(function(require)
 			event.stopPropagation();
 			_preferences.visible = !_preferences.visible;
 			_preferences.save();
+			if (!_preferences.visible) {
+				stopWASD();
+				stopJoystick();
+			}
+			updateVisibility();
+		});
+
+		// Toggle portrait mode
+		this.ui.find('.mc-portrait-btn').on('click', function(event) {
+			event.stopPropagation();
+			_preferences.portrait = !_preferences.portrait;
+			_preferences.save();
+			Renderer.setPortraitMode(_preferences.portrait);
 			updateVisibility();
 		});
 
@@ -158,7 +175,10 @@ define(function(require)
 		joyZone.on('mousedown', onJoyMouseDown);
 		jQuery(window)
 			.on('mousemove.mobilecontrols', onJoyMouseMove)
-			.on('mouseup.mobilecontrols',   onJoyMouseUp);
+			.on('mouseup.mobilecontrols',   onJoyMouseUp)
+			.on('keydown.mobilecontrols',   onWASDKeyDown)
+			.on('keyup.mobilecontrols',     onWASDKeyUp)
+			.on('blur.mobilecontrols',      stopWASD);
 
 		// Keep skill buttons synced when ShortCut updates
 		var prevOnUpdate = ShortCut.onUpdate;
@@ -187,6 +207,9 @@ define(function(require)
 	 */
 	MobileControls.onAppend = function onAppend()
 	{
+		if (_preferences.portrait) {
+			Renderer.setPortraitMode(true);
+		}
 		updateVisibility();
 		refreshSkillButtons();
 	};
@@ -197,6 +220,7 @@ define(function(require)
 	 */
 	MobileControls.onRemove = function onRemove()
 	{
+		stopWASD();
 		stopJoystick();
 	};
 
@@ -212,6 +236,7 @@ define(function(require)
 
 		MobileControls.ui.toggleClass('mc-hidden', !_preferences.visible);
 		MobileControls.ui.find('.mc-toggle-btn').text(_preferences.visible ? 'HIDE PAD' : 'PAD');
+		MobileControls.ui.find('.mc-portrait-btn').toggleClass('active', !!_preferences.portrait);
 	}
 
 
@@ -551,11 +576,136 @@ define(function(require)
 
 
 	/**
-	 * Walk loop driven by joystick vector
+	 * Check if user is currently typing into a text input (e.g. ChatBox)
+	 */
+	function isTypingTarget(event)
+	{
+		var el = event && event.target ? event.target : document.activeElement;
+		if (!el) {
+			return false;
+		}
+		var tag = (el.tagName || '').toLowerCase();
+		return tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable;
+	}
+
+
+	/**
+	 * Map key code to 'w' | 'a' | 's' | 'd'
+	 */
+	function getWASDKey(event)
+	{
+		switch (event.which || event.keyCode) {
+			case 87: return 'w';
+			case 65: return 'a';
+			case 83: return 's';
+			case 68: return 'd';
+		}
+		return null;
+	}
+
+
+	/**
+	 * WASD keyboard movement when PAD is enabled
+	 */
+	function onWASDKeyDown(event)
+	{
+		if (!_preferences.visible || !MobileControls.__active) {
+			return;
+		}
+		if (event.ctrlKey || event.altKey || event.metaKey || isTypingTarget(event)) {
+			return;
+		}
+
+		var key = getWASDKey(event);
+		if (!key) {
+			return;
+		}
+
+		event.preventDefault();
+		event.stopPropagation();
+
+		if (!_wasdKeys[key]) {
+			_wasdKeys[key] = true;
+			updateWASDVector(true);
+		}
+	}
+
+	function onWASDKeyUp(event)
+	{
+		var key = getWASDKey(event);
+		if (!key || !_wasdKeys[key]) {
+			return;
+		}
+
+		_wasdKeys[key] = false;
+		updateWASDVector(false);
+	}
+
+	function updateWASDVector( triggerImmediate )
+	{
+		var dx = (_wasdKeys.d ? 1 : 0) - (_wasdKeys.a ? 1 : 0);
+		var dy = (_wasdKeys.s ? 1 : 0) - (_wasdKeys.w ? 1 : 0);
+
+		if (dx === 0 && dy === 0) {
+			stopWASD();
+			return;
+		}
+
+		var len = Math.sqrt(dx * dx + dy * dy);
+		_wasdActive = true;
+
+		if (!_joyActive) {
+			_joyVecX = dx / len;
+			_joyVecY = dy / len;
+
+			if (MobileControls.ui) {
+				MobileControls.ui.find('.joystick-zone').addClass('active');
+				MobileControls.ui.find('.joystick-knob').css(
+					'transform',
+					'translate3d(' + (_joyVecX * _joyMaxRadius).toFixed(1) + 'px, ' + (_joyVecY * _joyMaxRadius).toFixed(1) + 'px, 0)'
+				);
+			}
+		}
+
+		scheduleWalk(triggerImmediate);
+	}
+
+	function stopWASD()
+	{
+		_wasdKeys.w = false;
+		_wasdKeys.a = false;
+		_wasdKeys.s = false;
+		_wasdKeys.d = false;
+
+		if (!_wasdActive) {
+			return;
+		}
+
+		_wasdActive = false;
+
+		if (!_joyActive) {
+			_joyVecX = 0;
+			_joyVecY = 0;
+
+			if (_walkTimer > -1) {
+				Events.clearTimeout(_walkTimer);
+				_walkTimer = -1;
+			}
+
+			if (MobileControls.ui) {
+				MobileControls.ui.find('.joystick-zone').removeClass('active');
+				MobileControls.ui.find('.joystick-knob').css('transform', 'translate3d(0, 0, 0)');
+			}
+		}
+	}
+
+
+	/**
+	 * Walk loop driven by joystick or WASD vector
 	 */
 	function scheduleWalk( immediate )
 	{
-		if (!_joyActive) {
+		if (!_joyActive && !_wasdActive) {
 			return;
 		}
 
@@ -569,7 +719,7 @@ define(function(require)
 		_walkTimer = Events.setTimeout(function() {
 			_walkTimer = -1;
 			processJoystickWalk();
-			if (_joyActive) {
+			if (_joyActive || _wasdActive) {
 				scheduleWalk(false);
 			}
 		}, WALK_INTERVAL);
@@ -581,7 +731,7 @@ define(function(require)
 	 */
 	function processJoystickWalk()
 	{
-		if (!_joyActive || !Session.Entity) {
+		if ((!_joyActive && !_wasdActive) || !Session.Entity) {
 			return;
 		}
 

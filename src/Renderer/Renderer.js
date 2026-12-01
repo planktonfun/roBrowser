@@ -59,9 +59,27 @@ define(function( require )
 
 
 	/**
-	 * @var {boolean} is in portrait mode (height > width)
+	 * @var {boolean} is in portrait mode (height > width or forced)
 	 */
 	Renderer.isPortrait = false;
+
+
+	/**
+	 * @var {boolean} force portrait viewport even on landscape screens
+	 */
+	Renderer.forcePortrait = false;
+
+
+	/**
+	 * Toggle forced portrait mode and resize immediately
+	 *
+	 * @param {boolean} enabled
+	 */
+	Renderer.setPortraitMode = function setPortraitMode( enabled )
+	{
+		this.forcePortrait = !!enabled;
+		this.resize();
+	};
 
 
 	/**
@@ -103,6 +121,14 @@ define(function( require )
 	Renderer.init = function init( param )
 	{
 		if (!this.gl) {
+			// Ensure mobile viewport meta tag exists for proper portrait sizing
+			if (document.head && !document.querySelector('meta[name="viewport"]')) {
+				var meta = document.createElement('meta');
+				meta.name = 'viewport';
+				meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+				document.head.appendChild(meta);
+			}
+
 			this.canvas.style.position = 'absolute';
 			this.canvas.style.top      = '0px';
 			this.canvas.style.left     = '0px';
@@ -138,6 +164,10 @@ define(function( require )
 	Renderer.show = function show(){
 		if (!this.canvas.parentNode) {
 			document.body.appendChild(this.canvas);
+		}
+		if (document.body) {
+			document.body.classList.toggle('portrait-mode', this.isPortrait);
+			document.body.classList.toggle('landscape-mode', !this.isPortrait);
 		}
 	};
 
@@ -176,15 +206,27 @@ define(function( require )
 	 */
 	Renderer.resize = function resize()
 	{
-		var width, height, quality, aspect, fov;
+		var winWidth, winHeight, width, height, offsetLeft, quality, aspect, fov;
 
-		width  = window.innerWidth  || document.body.offsetWidth;
-		height = window.innerHeight || document.body.offsetHeight;
-	
+		winWidth  = window.innerWidth  || (document.body && document.body.offsetWidth)  || 800;
+		winHeight = window.innerHeight || (document.body && document.body.offsetHeight) || 600;
+
+		this.isPortrait = this.forcePortrait || (winHeight > winWidth);
+
+		if (this.forcePortrait && winWidth > winHeight) {
+			width      = Math.min(winWidth, Math.max(360, Math.round(winHeight * 9 / 16)));
+			height     = winHeight;
+			offsetLeft = Math.floor((winWidth - width) / 2);
+		}
+		else {
+			width      = winWidth;
+			height     = winHeight;
+			offsetLeft = 0;
+		}
+
 		Mouse.screen.width  = this.width  = width;
 		Mouse.screen.height = this.height = height;
 
-		this.isPortrait = (this.height > this.width);
 		if (document.body) {
 			document.body.classList.toggle('portrait-mode', this.isPortrait);
 			document.body.classList.toggle('landscape-mode', !this.isPortrait);
@@ -198,6 +240,7 @@ define(function( require )
 		this.canvas.height        = height;
 		this.canvas.style.width   = this.width + 'px';
 		this.canvas.style.height  = this.height + 'px';
+		this.canvas.style.left    = offsetLeft + 'px';
 
 		this.gl.viewport( 0, 0, width, height );
 

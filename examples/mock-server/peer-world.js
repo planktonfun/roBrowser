@@ -39,7 +39,7 @@ function createWorld(checkpoint) {
 			if (task.type === 'death') {
 				const monster = task.monster;
 				map.dying.delete(monster.id);
-				const item = { id: nextDropId++, itemId: 501, position: monster.position.slice(), count: 1 };
+				const item = { id: nextDropId++, ...core.rollLoot(), position: monster.position.slice() };
 				map.items.set(item.id, item);
 				sendMap(map, Buffer.concat([vanish(monster.id, 1), core.groundItem(item)]));
 				addTask(map, 'expiry', { itemId: item.id }, Date.now() + 60000);

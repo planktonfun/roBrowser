@@ -15,9 +15,10 @@ define( function( require )
 	/**
 	 * Load dependencies
 	 */
-	var DB     = require('DB/DBManager');
-	var jQuery = require('Utils/jquery');
-	var Client = require('Core/Client');
+	var DB      = require('DB/DBManager');
+	var jQuery  = require('Utils/jquery');
+	var Client  = require('Core/Client');
+	var Configs = require('Core/Configs');
 
 
 	/**
@@ -79,6 +80,11 @@ define( function( require )
 
 		render();
 
+		if (Configs.get('loadingImage')) {
+			_loading = [Configs.get('loadingImage')];
+			return;
+		}
+
 		if (loading) {
 			_loading = loading;
 			return;
@@ -121,6 +127,32 @@ define( function( require )
 
 		render();
 
+		if (filename === Configs.get('loadingImage') ||
+		    /^(?:https?:)?\/\//i.test(filename) || /^data:/i.test(filename)) {
+			var sameImage = filename === _image.src;
+			if (exist && callback) {
+				if (sameImage && _image.complete) callback();
+				else {
+					_image.addEventListener('load', callback, { once: true });
+					_image.addEventListener('error', callback, { once: true });
+				}
+			}
+			if (!sameImage) {
+				_image.onload = render;
+				_image.onerror = function(){
+					console.error('Unable to load background image:', filename);
+					render();
+				};
+				_image.src = filename;
+			}
+			if (!exist) {
+				transition(function(){
+					_canvas.appendTo('body');
+					if (callback) callback();
+				});
+			}
+			return;
+		}
 
 		// Get and load Image
 		Client.loadFile( DB.INTERFACE_PATH + filename, function(url) {

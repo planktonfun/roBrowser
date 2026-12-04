@@ -106,7 +106,7 @@ define(function( require )
 		// Loading Game file (txt, lua, lub)
 		q.add(function(){
 			DB.onReady = function(){
-				Background.setImage( 'bgi_temp.bmp'); // remove loading
+				Background.setImage(Configs.get('loadingImage') || 'bgi_temp.bmp');
 				q._next();
 			};
 			DB.onProgress = function(i, count) {
@@ -115,7 +115,7 @@ define(function( require )
 			UIManager.removeComponents();
 			Background.init();
 			Background.resize( Renderer.width, Renderer.height );
-			Background.setImage( 'bgi_temp.bmp', function(){
+			Background.setImage( Configs.get('loadingImage') || 'bgi_temp.bmp', function(){
 				DB.init();
 			});
 		});
@@ -158,7 +158,7 @@ define(function( require )
 		// Setup background
 		Background.init();
 		Background.resize( Renderer.width, Renderer.height );
-		Background.setImage( 'bgi_temp.bmp', function(){
+		Background.setImage(Configs.get('loadingImage') || 'bgi_temp.bmp', function(){
 
 			// Display server list
 			var list = new Array( _servers.length );

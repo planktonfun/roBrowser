@@ -76,10 +76,16 @@ damage, VIT increases maximum HP, and INT increases maximum SP. The other
 stats can be raised but do not yet affect combat. Base levels also increase
 maximum HP and SP. Progress survives game reconnects on the same PeerJS connection.
 
-Each monster drops one red potion. Click it to walk over and pick it up; it is
-added to your potion stack with a pickup animation and disappears after 60
-seconds if left on the floor. On death, choose return to save point to revive in place with full HP
-(the mock does not implement save-point travel).
+Each monster drops one item using a two-stage loot roll: rarity is selected
+first (common 60%, uncommon 25%, rare 10%, epic 4%, legendary 1%), then an
+item is selected from that tier's pool. Common loot can include red potions;
+higher tiers contain equipment. Pick items up with the usual ground-item
+interaction. Equipment persists on the character, can be equipped from the
+equipment inventory, and grants small STR or VIT bonuses while worn; STR raises
+attack damage, while VIT raises maximum HP and reduces monster damage.
+Uncollected loot disappears after 60 seconds. On death, choose return to save
+point to revive in place with full HP (the mock does not implement save-point
+travel).
 
 The character starts with 10 red potions in the usable inventory tab. Using one
 restores up to 40 HP and consumes it; inventory survives reconnects until the

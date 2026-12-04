@@ -24,6 +24,41 @@ const MAX_PLAYER_HP = 100;
 const POTION_INDEX = 2;
 const POTION_ID = 501;
 const POTION_HEAL = 40;
+const EQUIP_SLOTS = {
+	WEAPON: 1 << 1,
+	SHIELD: 1 << 5,
+	SHOES: 1 << 6,
+	HEAD_TOP: 1 << 8,
+	ARMOR: 1 << 4
+};
+const LOOT_TIERS = [
+	{ rarity: 'common', weight: 60, items: [
+		{ itemId: POTION_ID, type: 0 },
+		{ itemId: 1201, type: 4, location: EQUIP_SLOTS.WEAPON, viewId: 1, str: 1 },
+		{ itemId: 2301, type: 5, location: EQUIP_SLOTS.ARMOR, vit: 1 },
+		{ itemId: 2401, type: 5, location: EQUIP_SLOTS.SHOES, vit: 1 }
+	] },
+	{ rarity: 'uncommon', weight: 25, items: [
+		{ itemId: 1204, type: 4, location: EQUIP_SLOTS.WEAPON, viewId: 1, str: 2 },
+		{ itemId: 2101, type: 5, location: EQUIP_SLOTS.SHIELD, viewId: 1, vit: 1 },
+		{ itemId: 2215, type: 5, location: EQUIP_SLOTS.HEAD_TOP, viewId: 5, vit: 1 }
+	] },
+	{ rarity: 'rare', weight: 10, items: [
+		{ itemId: 1207, type: 4, location: EQUIP_SLOTS.WEAPON, viewId: 1, str: 3 },
+		{ itemId: 2305, type: 5, location: EQUIP_SLOTS.ARMOR, vit: 2 },
+		{ itemId: 2403, type: 5, location: EQUIP_SLOTS.SHOES, vit: 2 }
+	] },
+	{ rarity: 'epic', weight: 4, items: [
+		{ itemId: 1104, type: 4, location: EQUIP_SLOTS.WEAPON, viewId: 2, str: 4 },
+		{ itemId: 2314, type: 5, location: EQUIP_SLOTS.ARMOR, vit: 3 },
+		{ itemId: 2405, type: 5, location: EQUIP_SLOTS.SHOES, vit: 3 }
+	] },
+	{ rarity: 'legendary', weight: 1, items: [
+		{ itemId: 1107, type: 4, location: EQUIP_SLOTS.WEAPON, viewId: 2, str: 5 },
+		{ itemId: 2316, type: 5, location: EQUIP_SLOTS.ARMOR, vit: 4 },
+		{ itemId: 2408, type: 5, location: EQUIP_SLOTS.SHOES, vit: 4 }
+	] }
+];
 const MAX_PLAYER_SP = 50;
 const SKILL_BASH = 5;
 const SKILL_FIRST_AID = 142;
@@ -43,7 +78,7 @@ function openSession(socket, role, account, world, worldId) {
 		role, account, world, worldId, position: [150, 150], mapName: MAP_NAME, mapGeneration: 0,
 		playerHP: MAX_PLAYER_HP, potionCount: 10, playerSP: MAX_PLAYER_SP,
 		shortcuts: defaultShortcuts(), deathTimer: null, moveTimer: null,
-		monsterTimer: null, attackTimer: null, monsters: new Map()
+		monsterTimer: null, attackTimer: null, monsters: new Map(), modernEquipment: true
 	});
 }
 
@@ -59,6 +94,7 @@ function checkpointSession(socket) {
 		characterId: session.character && session.character.id,
 		sitting: !!session.sitting, shopMode: session.shopMode || null,
 		botTicks: session.botTicks || 0,
+		modernEquipment: !!session.modernEquipment,
 		moveDue: session.moveDue || null, deathDue: session.deathDue || null,
 		attackDue: session.attackDue || null, attackTarget: session.attackTarget ?? null,
 		demoActors: session.demoActors ? [...session.demoActors.values()] : null,
@@ -74,7 +110,8 @@ function restoreSession(socket, state, account, world, worldId) {
 		position: state.position.slice(), mapName: state.mapName, mapGeneration: state.mapGeneration,
 		playerHP: state.playerHP, playerSP: state.playerSP, potionCount: state.potionCount,
 		shortcuts: JSON.parse(JSON.stringify(state.shortcuts)), sitting: state.sitting,
-		shopMode: state.shopMode, botTicks: state.botTicks
+		shopMode: state.shopMode, botTicks: state.botTicks,
+		modernEquipment: state.modernEquipment ?? true
 	});
 	if (state.characterId != null) {
 		session.character = account.characters.find(character => character.id === state.characterId);
@@ -158,6 +195,9 @@ function packetLength(role, id, data, offset) {
 			case 0x00c5: return 7;
 			case 0x00c8:
 			case 0x00c9: return data.length - offset >= 4 ? data.readUInt16LE(offset + 2) : 0;
+			case 0x00a9: return 6;
+			case 0x00ab: return 4;
+			case 0x0998: return 8;
 			case 0x07e4: return 6;
 			case 0x0439: return 8;
 			case 0x083c: return 10;
@@ -239,6 +279,7 @@ function handlePacket(webSocket, session, id, packet) {
 					statusChange(12, session.progress.skillPoints),
 					statusChange(20, session.progress.zeny),
 					potionInventory(session.potionCount),
+					equipmentInventory(session.progress.items),
 					skillList(session),
 					shortcutList(session.shortcuts),
 					...spawnDemoActors(session),
@@ -289,6 +330,12 @@ function handlePacket(webSocket, session, id, packet) {
 			}
 			else if (id === 0x00bb) {
 				upgradeStat(webSocket, session, packet);
+			}
+			else if (id === 0x00a9 || id === 0x0998) {
+				equipItem(webSocket, session, packet, id === 0x0998);
+			}
+			else if (id === 0x00ab) {
+				unequipItem(webSocket, session, packet.readUInt16LE(2));
 			}
 			else if (id === 0x00c5) {
 				selectShop(webSocket, session, packet);
@@ -731,7 +778,7 @@ function monsterTick(webSocket, session) {
 // private to that player; the shared world sends a translated action to others.
 function monsterHit(webSocket, session, monster) {
 	if (session.playerHP <= 0) return [];
-	const damage = Math.min(5, session.playerHP);
+	const damage = Math.min(Math.max(1, 5 - equipmentBonuses(session).vit), session.playerHP);
 	session.playerHP -= damage;
 	if (!session.playerHP) {
 		session.sitting = false;
@@ -814,6 +861,96 @@ function potionInventory(count) {
 	return variablePacket(0xa3, item);
 }
 
+function equipmentInventory(items = []) {
+	const entries = items.map(item => {
+		const entry = Buffer.alloc(20);
+		entry.writeInt16LE(item.index, 0);
+		entry.writeUInt16LE(item.itemId, 2);
+		entry[4] = item.type;
+		entry[5] = 1;
+		entry.writeUInt16LE(item.location, 6);
+		entry.writeUInt16LE(item.wearLocation, 8);
+		return entry;
+	});
+	return variablePacket(0xa4, Buffer.concat(entries));
+}
+
+function equipmentAck(item, location, success, modern = false) {
+	if (modern) {
+		const payload = Buffer.alloc(9);
+		payload.writeUInt16LE(item.index, 0);
+		payload.writeUInt32LE(location, 2);
+		payload.writeUInt16LE(item.viewId ?? item.itemId, 6);
+		payload[8] = success ? 0 : 1;
+		return staticPacket(0x999, payload);
+	}
+	const payload = Buffer.alloc(7);
+	payload.writeUInt16LE(item.index, 0);
+	payload.writeUInt16LE(location, 2);
+	payload.writeUInt16LE(item.viewId ?? item.itemId, 4);
+	payload[6] = success ? 1 : 0;
+	return staticPacket(0xaa, payload);
+}
+
+function takeoffAck(item, location, success, modern = false) {
+	if (modern) {
+		const payload = Buffer.alloc(7);
+		payload.writeUInt16LE(item.index, 0);
+		payload.writeUInt32LE(location, 2);
+		payload[6] = success ? 0 : 1;
+		return staticPacket(0x99a, payload);
+	}
+	const payload = Buffer.alloc(5);
+	payload.writeUInt16LE(item.index, 0);
+	payload.writeUInt16LE(location, 2);
+	payload[4] = success ? 1 : 0;
+	return staticPacket(0xac, payload);
+}
+
+function sendEquipmentStatus(webSocket, session) {
+	session.playerHP = Math.min(session.playerHP, maxHP(session));
+	session.playerSP = Math.min(session.playerSP, maxSP(session));
+	webSocket.send(Buffer.concat([
+		statusChange(6, maxHP(session)), statusChange(8, maxSP(session)),
+		statusChange(5, session.playerHP), statusChange(7, session.playerSP),
+		statusPacket(session)
+	]));
+}
+
+function equipItem(webSocket, session, packet, modern) {
+	const p = session.progress || (session.progress = getProgress(session));
+	const index = packet.readUInt16LE(2);
+	const requestedLocation = packet.readUInt16LE(4);
+	const item = p.items.find(entry => entry.index === index);
+	const location = item && item.location;
+	const valid = session.playerHP > 0 && item && item.type !== 0 &&
+		(!requestedLocation || requestedLocation === location);
+	session.modernEquipment = modern;
+	if (!valid) {
+		if (item) webSocket.send(equipmentAck(item, location || 0, false, modern));
+		return;
+	}
+
+	const displaced = p.items.find(entry => entry.wearLocation === location);
+	if (displaced) {
+		displaced.wearLocation = 0;
+		webSocket.send(takeoffAck(displaced, location, true, modern));
+	}
+	item.wearLocation = location;
+	webSocket.send(equipmentAck(item, location, true, modern));
+	sendEquipmentStatus(webSocket, session);
+}
+
+function unequipItem(webSocket, session, index) {
+	const p = session.progress || (session.progress = getProgress(session));
+	const item = p.items.find(entry => entry.index === index && entry.wearLocation);
+	if (!item) return;
+	const location = item.wearLocation;
+	item.wearLocation = 0;
+	webSocket.send(takeoffAck(item, location, true, session.modernEquipment));
+	sendEquipmentStatus(webSocket, session);
+}
+
 function usePotion(webSocket, session, packet) {
 	const index = packet.readUInt16LE(2);
 	const success = index === POTION_INDEX && packet.readUInt32LE(4) === PLAYER_GID &&
@@ -856,7 +993,7 @@ function attackMonster(webSocket, session, target) {
 	}
 
 	session.sitting = false;
-	const damage = 20 + ((session.progress && session.progress.stats[0]) || 1) - 1;
+	const damage = 20 + ((session.progress && session.progress.stats[0]) || 1) - 1 + equipmentBonuses(session).str;
 	monster.hp = Math.max(0, monster.hp - damage);
 	const packets = [entityAction(PLAYER_GID, monster.id, damage, 0), monsterHP(monster)];
 	if (session.world) session.world.monsterAttack(session, monster, damage);
@@ -881,7 +1018,7 @@ function removeDefeatedMonster(webSocket, session, monster) {
 	session.monsters.delete(monster.id);
 	unref(setTimeout(() => {
 		if (webSocket.readyState !== 1 || generation !== session.mapGeneration) return;
-		const item = { id: nextDropId++, itemId: POTION_ID, position: monster.position.slice(), count: 1 };
+		const item = { id: nextDropId++, ...rollLoot(), position: monster.position.slice(), count: 1 };
 		if (!session.groundItems) session.groundItems = new Map();
 		session.groundItems.set(item.id, item);
 		webSocket.send(Buffer.concat([vanish(monster.id), groundItem(item)]));
@@ -905,27 +1042,54 @@ function removeDefeatedMonster(webSocket, session, monster) {
 
 // Progress is kept on the selected in-memory character across map reconnects.
 function getProgress(owner) {
-	if (!owner.progress) owner.progress = { baseLevel: 1, jobLevel: 1, baseExp: 0, jobExp: 0, statusPoints: 0, skillPoints: 0, bashLevel: 1, zeny: 500, potionCount: owner.potionCount ?? 10, stats: (owner.stats || [1, 1, 1, 1, 1, 1]).slice() };
+	if (!owner.progress) owner.progress = { baseLevel: 1, jobLevel: 1, baseExp: 0, jobExp: 0, statusPoints: 0, skillPoints: 0, bashLevel: 1, zeny: 500, potionCount: owner.potionCount ?? 10, stats: (owner.stats || [1, 1, 1, 1, 1, 1]).slice(), items: [] };
+	if (!Array.isArray(owner.progress.items)) owner.progress.items = [];
 	return owner.progress;
+}
+
+function rollLoot(random = Math.random) {
+	const roll = random() * 100;
+	let threshold = 0;
+	const tier = LOOT_TIERS.find(entry => {
+		threshold += entry.weight;
+		return roll < threshold;
+	});
+	const selectedTier = tier || LOOT_TIERS[0];
+	const item = selectedTier.items[Math.floor(random() * selectedTier.items.length)];
+	return { ...item, rarity: selectedTier.rarity, count: 1 };
+}
+
+function equipmentBonuses(session) {
+	const items = session.progress && session.progress.items || [];
+	return items.reduce((bonus, item) => {
+		if (!item.wearLocation) return bonus;
+		bonus.str += (item.bonuses && item.bonuses.str) || 0;
+		bonus.vit += (item.bonuses && item.bonuses.vit) || 0;
+		bonus.int += (item.bonuses && item.bonuses.int) || 0;
+		return bonus;
+	}, { str: 0, vit: 0, int: 0 });
 }
 
 function maxHP(session) {
 	const p = session.progress;
-	return p ? MAX_PLAYER_HP + (p.baseLevel - 1) * 10 + (p.stats[2] - 1) * 2 : MAX_PLAYER_HP;
+	const bonus = equipmentBonuses(session);
+	return p ? MAX_PLAYER_HP + (p.baseLevel - 1) * 10 + (p.stats[2] + bonus.vit - 1) * 2 : MAX_PLAYER_HP;
 }
 function maxSP(session) {
 	const p = session.progress;
-	return p ? MAX_PLAYER_SP + (p.baseLevel - 1) * 5 + (p.stats[3] - 1) * 2 : MAX_PLAYER_SP;
+	const bonus = equipmentBonuses(session);
+	return p ? MAX_PLAYER_SP + (p.baseLevel - 1) * 5 + (p.stats[3] + bonus.int - 1) * 2 : MAX_PLAYER_SP;
 }
 function statusPacket(session) {
 	const p = session.progress || (session.progress = getProgress(session));
+	const bonus = equipmentBonuses(session);
 	const payload = Buffer.alloc(42);
 	payload.writeInt16LE(p.statusPoints, 0);
 	for (let i = 0; i < 6; i++) {
-		payload[2 + i * 2] = p.stats[i];
+		payload[2 + i * 2] = p.stats[i] + (i === 0 ? bonus.str : i === 2 ? bonus.vit : i === 3 ? bonus.int : 0);
 		payload[3 + i * 2] = 1;
 	}
-	payload.writeInt16LE(20 + p.stats[0] - 1, 14);
+	payload.writeInt16LE(20 + p.stats[0] + bonus.str - 1, 14);
 	return staticPacket(0xbd, payload);
 }
 function upgradeStat(webSocket, session, packet) {
@@ -1030,19 +1194,34 @@ function itemDisappear(id) {
 
 function pickupItem(webSocket, session, id) {
 	const item = session.groundItems && session.groundItems.get(id);
-	const valid = item && session.playerHP > 0 && session.potionCount + item.count <= 32767 &&
+	const isPotion = item && item.type === 0;
+	const progress = session.progress || (session.progress = getProgress(session));
+	const valid = item && session.playerHP > 0 &&
+		(isPotion ? session.potionCount + item.count <= 32767 : progress.items.length < 100) &&
 		Math.hypot(item.position[0] - session.position[0], item.position[1] - session.position[1]) <= 2;
 	const payload = Buffer.alloc(21);
-	payload.writeUInt16LE(POTION_INDEX, 0);
+	const inventoryIndex = isPotion ? POTION_INDEX : Math.max(2, ...progress.items.map(entry => entry.index)) + 1;
+	payload.writeUInt16LE(inventoryIndex, 0);
 	payload.writeUInt16LE(valid ? item.count : 0, 2);
-	payload.writeUInt16LE(POTION_ID, 4);
+	payload.writeUInt16LE(item ? item.itemId : 0, 4);
 	payload[6] = 1; // identified
-	payload[19] = 0; // healing item
+	payload.writeUInt16LE(item && item.location || 0, 17);
+	payload[19] = item && item.type || 0;
 	payload[20] = valid ? 0 : 1;
 	const packets = [staticPacket(0xa0, payload)];
 	if (valid) {
-		session.potionCount += item.count;
-		if (session.progress) session.progress.potionCount = session.potionCount;
+		if (isPotion) {
+			session.potionCount += item.count;
+			progress.potionCount = session.potionCount;
+		}
+		else {
+			progress.items.push({
+				index: inventoryIndex, itemId: item.itemId, type: item.type, location: item.location,
+				wearLocation: 0, rarity: item.rarity,
+				bonuses: { str: item.str || 0, vit: item.vit || 0, int: item.int || 0 },
+				viewId: item.viewId
+			});
+		}
 		session.groundItems.delete(id);
 		packets.push(entityAction(PLAYER_GID, id, 0, 1), itemDisappear(id));
 		if (session.world) session.world.pickedUp(session, id);
@@ -1129,7 +1308,7 @@ function useSkill(webSocket, session, packet) {
 		packets.push(statusChange(5, session.playerHP));
 	}
 	else {
-		const damage = 20 + 10 * level;
+		const damage = 20 + 10 * level + equipmentBonuses(session).str;
 		monster.hp = Math.max(0, monster.hp - damage);
 		if (session.world) session.world.skill(session, id, level, monster, damage);
 		const payload = Buffer.alloc(29);
@@ -1336,6 +1515,8 @@ module.exports = {
 	skillList,
 	shortcutList,
 	potionInventory,
+	equipmentInventory,
+	rollLoot,
 	packetLength,
 	packMove,
 	packMoveData,

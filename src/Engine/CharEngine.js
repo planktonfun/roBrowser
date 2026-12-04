@@ -17,6 +17,7 @@ define(function( require )
 	// Load modules
 	var jQuery     = require('Utils/jquery');
 	var DB         = require('DB/DBManager');
+	var Configs    = require('Core/Configs');
 	var Events     = require('Core/Events');
 	var Sound      = require('Audio/SoundManager');
 	var BGM        = require('Audio/BGM');
@@ -99,7 +100,7 @@ define(function( require )
 	function reload()
 	{
 		Network.close();
-		Background.setImage( 'bgi_temp.bmp', function() {
+		Background.setImage(Configs.get('loadingImage') || 'bgi_temp.bmp', function() {
 			UIManager.removeComponents();
 			init( _server );
 		});

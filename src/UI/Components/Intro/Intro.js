@@ -278,9 +278,11 @@ define(function(require)
 	 */
 	function preloadImages()
 	{
+		var background = Configs.get('introBackground');
+
 		// Background images
 		jQuery('style:first').append([
-			'#intro .intro { background-image:url(' + require.toUrl('./images/background.jpg') + '); }',
+			'#intro .intro { background-image:url("' + (background || require.toUrl('./images/background.jpg')) + '"); }',
 			'#intro .ribbon { background-image:url(' + require.toUrl('./images/ribbon.png') + '); }',
 			'#intro .box { background-image:url(' + require.toUrl('./images/box.jpg') + '); }',
 			'#intro .btn_play { background-image:url(' + require.toUrl('./images/play.png') + '); }',

@@ -95,6 +95,12 @@
 	 */
 	ROBrowser.prototype.remoteClient = 'http://grf.robrowser.com/';
 
+	/**
+	 * @var {string} optional image URLs for the intro and loading screens
+	 */
+	ROBrowser.prototype.introBackground = '';
+	ROBrowser.prototype.loadingImage = '';
+
 
 	/**
 	 * @var {number|string} packet version
@@ -368,6 +374,8 @@
 			servers:          this.servers,
 			grfList:          this.grfList,
 			remoteClient:     this.remoteClient,
+			introBackground:  this.introBackground,
+			loadingImage:     this.loadingImage,
 			packetver:        this.packetver,
 			development:      this.development,
 			api:              this.api,

@@ -18,6 +18,8 @@ const {
 	skillList,
 	shortcutList,
 	potionInventory,
+	equipmentInventory,
+	rollLoot,
 	packetLength,
 	packMove,
 	packPosition,
@@ -58,6 +60,81 @@ test('character server accepts the six-byte keepalive packet', () => {
 
 test('map server accepts the two-byte cancel-lockon packet', () => {
 	assert.equal(packetLength('map', 0x118, Buffer.from([0x18, 0x01]), 0), 2);
+	assert.equal(packetLength('map', 0x998, Buffer.alloc(8), 0), 8);
+});
+
+test('loot rolls rarity before selecting an item from that rarity pool', () => {
+	const values = [0.99, 0.66];
+	const drop = rollLoot(() => values.shift());
+	assert.equal(drop.rarity, 'legendary');
+	assert.equal(drop.itemId, 2316);
+	assert.equal(drop.type, 5);
+	assert.equal(drop.vit, 4);
+	assert.equal(values.length, 0);
+
+	const tierAt = roll => {
+		const sequence = [roll, 0];
+		return rollLoot(() => sequence.shift()).rarity;
+	};
+	assert.equal(tierAt(0.5999), 'common');
+	assert.equal(tierAt(0.6), 'uncommon');
+	assert.equal(tierAt(0.85), 'rare');
+	assert.equal(tierAt(0.95), 'epic');
+	assert.equal(tierAt(0.99), 'legendary');
+
+	const equipped = { index: 3, itemId: 1201, type: 4, location: 2, wearLocation: 2 };
+	const list = equipmentInventory([equipped]);
+	assert.equal(list.readUInt16LE(0), 0xa4);
+	assert.equal(list.readUInt16LE(2), 24);
+	assert.equal(list.readUInt16LE(4), 3);
+	assert.equal(list.readUInt16LE(10), 2);
+});
+
+test('equipment can be picked up, equipped, and unequipped with stat bonuses', () => {
+	const session = { role: 'map', position: [150, 150], playerHP: 100, playerSP: 50, monsters: new Map(),
+		groundItems: new Map([[4_000_001, { id: 4_000_001, itemId: 1201, type: 4, location: 2, viewId: 1, rarity: 'rare', str: 3, position: [150, 150], count: 1 }]]) };
+	const messages = [];
+	const socket = { readyState: 1, send: packet => messages.push(packet) };
+	const pickup = Buffer.alloc(6);
+	pickup.writeUInt32LE(4_000_001, 2);
+	handlePacket(socket, session, 0x7e4, pickup);
+	assert.equal(messages[0].readUInt16LE(0), 0xa0);
+	assert.equal(messages[0].readUInt16LE(6), 1201);
+	assert.equal(messages[0][21], 4);
+	assert.equal(session.progress.items[0].index, 3);
+
+	const wear = Buffer.alloc(6);
+	wear.writeUInt16LE(0xa9, 0);
+	wear.writeUInt16LE(3, 2);
+	handlePacket(socket, session, 0xa9, wear);
+	assert.equal(messages[1].readUInt16LE(0), 0xaa);
+	assert.equal(messages[1].readUInt16LE(6), 1);
+	assert.equal(messages[1][8], 1);
+	assert.equal(session.progress.items[0].wearLocation, 2);
+	assert.equal(session.progress.items[0].bonuses.str, 3);
+
+	const monster = { id: 3_000_001, hp: 30, maxHP: 30, position: [151, 150] };
+	session.monsters.set(monster.id, monster);
+	attackMonster(socket, session, monster.id);
+	assert.equal(monster.hp, 7);
+
+	const takeoff = Buffer.alloc(4);
+	takeoff.writeUInt16LE(0xab, 0);
+	takeoff.writeUInt16LE(3, 2);
+	handlePacket(socket, session, 0xab, takeoff);
+	assert.equal(messages[4].readUInt16LE(0), 0xac);
+	assert.equal(messages[4][6], 1);
+	assert.equal(session.progress.items[0].wearLocation, 0);
+
+	const modernWear = Buffer.alloc(8);
+	modernWear.writeUInt16LE(0x998, 0);
+	modernWear.writeUInt16LE(3, 2);
+	handlePacket(socket, session, 0x998, modernWear);
+	assert.equal(messages[6].readUInt16LE(0), 0x999);
+	assert.equal(messages[6][10], 0);
+	handlePacket(socket, session, 0xab, takeoff);
+	assert.equal(messages[8].readUInt16LE(0), 0x99a);
+	assert.equal(messages[8][8], 0);
 });
 
 test('map server reads variable-length public chat packets', () => {
@@ -716,7 +793,7 @@ test('defeating monsters grants base and job EXP, levels up, and retains progres
 	socket.readyState = 3;
 });
 
-test('defeated monster drops a pickable potion; pickup updates count exactly once', async () => {
+test('defeated monster drops pickable loot; pickup updates inventory exactly once', async () => {
 	const monster = { id: 3_000_100, hp: 20, maxHP: 60, position: [151, 150] };
 	const session = { role: 'map', position: [150, 150], playerHP: 100, potionCount: 0, monsters: new Map([[monster.id, monster]]) };
 	const messages = [];
@@ -727,7 +804,9 @@ test('defeated monster drops a pickable potion; pickup updates count exactly onc
 	assert.equal(notification.readUInt16LE(0), 0x80);
 	assert.equal(notification.readUInt16LE(7), 0x9e);
 	const dropId = notification.readUInt32LE(9);
-	assert.equal(notification.readUInt16LE(13), 501);
+	const drop = session.groundItems.get(dropId);
+	assert.equal(notification.readUInt16LE(13), drop.itemId);
+	assert.ok(['common', 'uncommon', 'rare', 'epic', 'legendary'].includes(drop.rarity));
 	assert.equal(notification.readUInt16LE(16), 151);
 	assert.equal(notification.readUInt16LE(18), 150);
 	assert.equal(notification.readUInt16LE(22), 1);
@@ -735,13 +814,14 @@ test('defeated monster drops a pickable potion; pickup updates count exactly onc
 	pickup.writeUInt32LE(dropId, 2);
 	assert.equal(packetLength('map', 0x7e4, pickup, 0), 6);
 	handlePacket(socket, session, 0x7e4, pickup);
-	assert.equal(session.potionCount, 1);
+	assert.equal(session.potionCount, drop.type === 0 ? 1 : 0);
 	assert.equal(session.groundItems.size, 0);
 	const result = messages[2];
 	assert.equal(result.readUInt16LE(0), 0xa0);
-	assert.equal(result.readUInt16LE(2), 2);
+	assert.equal(result.readUInt16LE(2), drop.type === 0 ? 2 : 3);
 	assert.equal(result.readUInt16LE(4), 1);
-	assert.equal(result.readUInt16LE(6), 501);
+	assert.equal(result.readUInt16LE(6), drop.itemId);
+	assert.equal(result[21], drop.type);
 	assert.equal(result[22], 0);
 	assert.equal(result.readUInt16LE(23), 0x8a);
 	assert.equal(result[47], 1); // pickup action
@@ -749,7 +829,7 @@ test('defeated monster drops a pickable potion; pickup updates count exactly onc
 	assert.equal(result.readUInt32LE(54), dropId);
 	handlePacket(socket, session, 0x7e4, pickup);
 	assert.equal(messages[3][22], 1);
-	assert.equal(session.potionCount, 1);
+	assert.equal(session.potionCount, drop.type === 0 ? 1 : 0);
 	socket.readyState = 3;
 });
 

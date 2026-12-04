@@ -144,6 +144,7 @@ function startGame() {
 	const target = document.getElementById('robrowser');
 	const frameHeight = (target && target.clientHeight) || window.innerHeight || 800;
 	const frameWidth = (target && target.clientWidth) || (window.innerHeight > window.innerWidth ? window.innerWidth : Math.min(window.innerWidth || 450, Math.round(frameHeight * 9 / 16)));
+	const screenImage = 'examples/mock-server/18c232b5-b151-40d6-88d2-030d1daef092.png';
 	const RO = new ROBrowser({
 		target: target,
 		type: ROBrowser.TYPE.FRAME,
@@ -151,6 +152,8 @@ function startGame() {
 		remoteClient: 'https://grf.robrowser.com/',
 		width: frameWidth, height: frameHeight, development: true,
 		autoLogin: ['demo', 'demo'],
+		introBackground: screenImage,
+		loadingImage: screenImage,
 		servers: [{
 			display: 'PeerJS Mock', desc: 'Browser-hosted RO protocol demo',
 			address: '127.0.0.1', port: 6900, version: 25, langtype: 12,
